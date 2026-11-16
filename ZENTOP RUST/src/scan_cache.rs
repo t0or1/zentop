@@ -1,0 +1,331 @@
+use crate::{
+    atomic_json,
+    filesystems_data::{Partition, ScanEntry},
+};
+use gtk::glib::{DateTime, user_cache_dir};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+const MAX_ENTRIES: usize = 2000;
+const MAX_DISKS: usize = 32;
+
+#[derive(Debug)]
+pub struct CachedScan {
+    pub scanned_at: i64,
+    pub seconds: f64,
+    pub used_then: u64,
+    pub entries: Vec<ScanEntry>,
+    pub(crate) saved: bool,
+    item_count: Option<usize>,
+    filesystem: Option<(PathBuf, String)>,
+}
+
+impl CachedScan {
+    /// Number of top-level items before compaction, if the cache recorded it.
+    pub fn item_count(&self) -> usize {
+        self.item_count.unwrap_or(self.entries.len())
+    }
+}
+
+pub struct ScanCache {
+    path: PathBuf,
+    scans: BTreeMap<PathBuf, CachedScan>,
+    pub last: Option<PathBuf>,
+}
+
+impl Default for ScanCache {
+    fn default() -> Self {
+        Self::from_path(user_cache_dir().join("zentop/disk_scans.json"))
+    }
+}
+
+impl ScanCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_path(path: impl Into<PathBuf>) -> Self {
+        let mut cache = Self {
+            path: path.into(),
+            scans: BTreeMap::new(),
+            last: None,
+        };
+        let Ok(bytes) = fs::read(&cache.path) else {
+            return cache;
+        };
+        let Ok(root) = serde_json::from_slice::<Value>(&bytes) else {
+            return cache;
+        };
+        cache.last = root["last"]
+            .as_str()
+            .map(PathBuf::from)
+            .or_else(|| decode_raw_path(&root["last_bytes"]));
+        if let Some(scans) = root["scans"].as_object() {
+            for (mount, scan) in scans {
+                if let Some(scan) = decode_scan(scan) {
+                    cache.insert_scan(mount.into(), scan);
+                }
+            }
+        }
+        if let Some(scans) = root["raw_scans"].as_array() {
+            for scan in scans {
+                if let Some(mount) = decode_raw_path(&scan["mount_bytes"])
+                    && let Some(scan) = decode_scan(scan)
+                {
+                    cache.insert_scan(mount, scan);
+                }
+            }
+        }
+        cache
+    }
+
+    fn insert_scan(&mut self, mountpoint: PathBuf, scan: CachedScan) {
+        // Retain the latest spelling of equivalent paths for the JSON key.
+        self.scans.remove(&mountpoint);
+        self.scans.insert(mountpoint, scan);
+    }
+
+    pub fn get_scan(&self, mountpoint: impl AsRef<Path>) -> Option<&CachedScan> {
+        self.scans.get(mountpoint.as_ref())
+    }
+
+    pub(crate) fn get_for_partition(&self, partition: &Partition) -> Option<&CachedScan> {
+        self.get_scan(&partition.mountpoint).filter(|scan| {
+            scan.filesystem.as_ref().is_none_or(|(device, fstype)| {
+                device == &partition.device && fstype == &partition.fstype
+            })
+        })
+    }
+
+    pub(crate) fn forget(&mut self, path: &Path) {
+        self.scans.remove(path);
+        if self.last.as_deref() == Some(path) {
+            self.last = None;
+        }
+    }
+
+    /// Call after a complete scan, with the entries ordered largest first.
+    pub fn put(
+        &mut self,
+        mountpoint: impl AsRef<Path>,
+        sorted: &[ScanEntry],
+        seconds: f64,
+        used: u64,
+    ) -> io::Result<()> {
+        self.put_scan(mountpoint.as_ref(), sorted, seconds, used, None)
+    }
+
+    pub(crate) fn put_for_partition(
+        &mut self,
+        partition: &Partition,
+        sorted: &[ScanEntry],
+        seconds: f64,
+    ) -> io::Result<()> {
+        self.put_scan(
+            &partition.mountpoint,
+            sorted,
+            seconds,
+            partition.used,
+            Some((partition.device.clone(), partition.fstype.clone())),
+        )
+    }
+
+    fn put_scan(
+        &mut self,
+        mountpoint: &Path,
+        sorted: &[ScanEntry],
+        seconds: f64,
+        used: u64,
+        filesystem: Option<(PathBuf, String)>,
+    ) -> io::Result<()> {
+        let mut entries: Vec<_> = sorted.iter().take(MAX_ENTRIES).cloned().collect();
+        if let Some(tail) = sorted.get(MAX_ENTRIES..).filter(|tail| !tail.is_empty()) {
+            let bytes = tail
+                .iter()
+                .fold(0_u64, |sum, item| sum.saturating_add(item.size));
+            entries.push(ScanEntry::new(
+                format!("{} smaller items", tail.len()),
+                bytes,
+                false,
+            ));
+        }
+        self.insert_scan(
+            mountpoint.to_owned(),
+            CachedScan {
+                scanned_at: unix_now(),
+                seconds,
+                used_then: used,
+                entries,
+                saved: false,
+                item_count: Some(sorted.len()),
+                filesystem,
+            },
+        );
+        self.last = Some(mountpoint.to_owned());
+        while self.scans.len() > MAX_DISKS {
+            let Some((path, _)) = self
+                .scans
+                .iter()
+                .filter(|(path, _)| path.as_path() != mountpoint)
+                .min_by_key(|(_, scan)| scan.scanned_at)
+            else {
+                break;
+            };
+            let path = path.clone();
+            self.scans.remove(&path);
+        }
+        self.save()?;
+        for scan in self.scans.values_mut() {
+            scan.saved = true;
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let mut scans = Map::new();
+        let mut raw_scans = Vec::new();
+        for (mountpoint, scan) in &self.scans {
+            let entries: Vec<_> = scan.entries.iter().map(encode_entry).collect();
+            let mut value = json!({
+                "scanned_at": scan.scanned_at,
+                "seconds": scan.seconds,
+                "used": scan.used_then as i64,
+                "entries": entries,
+            });
+            if let Some(item_count) = scan.item_count {
+                value["item_count"] = json!(item_count);
+            }
+            if let Some((device, fstype)) = &scan.filesystem {
+                value["device_bytes"] = json!(device.as_os_str().as_bytes());
+                value["fstype"] = json!(fstype);
+            }
+            if let Some(mount) = mountpoint.to_str() {
+                scans.insert(mount.to_owned(), value);
+            } else {
+                value["mount_bytes"] = json!(mountpoint.as_os_str().as_bytes());
+                raw_scans.push(value);
+            }
+        }
+        let mut root = json!({"version": 1, "scans": scans});
+        // UTF-8 records retain the Vala format. Separate fields preserve
+        // raw Unix names without colliding with legitimate UTF-8 paths.
+        if !raw_scans.is_empty() {
+            root["raw_scans"] = json!(raw_scans);
+        }
+        if let Some(last) = &self.last {
+            if let Some(last) = last.to_str() {
+                root["last"] = Value::from(last);
+            } else {
+                root["last_bytes"] = json!(last.as_os_str().as_bytes());
+            }
+        }
+        atomic_json::write(&self.path, 0o700, |file| serde_json::to_writer(file, &root))
+    }
+
+    pub fn age(then: i64) -> String {
+        age_at(then, unix_now())
+    }
+}
+
+fn decode_raw_path(value: &Value) -> Option<PathBuf> {
+    let bytes = value
+        .as_array()?
+        .iter()
+        .map(|byte| u8::try_from(byte.as_u64()?).ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!bytes.is_empty() && !bytes.contains(&0)).then(|| OsString::from_vec(bytes).into())
+}
+
+fn decode_scan(scan: &Value) -> Option<CachedScan> {
+    let entries: Vec<_> = scan["entries"]
+        .as_array()?
+        .iter()
+        .filter_map(decode_entry)
+        .collect();
+    let item_count = scan["item_count"]
+        .as_u64()
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|&count| count >= entries.len());
+    Some(CachedScan {
+        scanned_at: scan["scanned_at"].as_i64().unwrap_or_default(),
+        seconds: scan["seconds"].as_f64().unwrap_or_default(),
+        used_then: byte_count(&scan["used"]).unwrap_or_default(),
+        entries,
+        saved: true,
+        item_count,
+        filesystem: decode_raw_path(&scan["device_bytes"])
+            .zip(scan["fstype"].as_str().map(str::to_owned)),
+    })
+}
+
+fn decode_entry(value: &Value) -> Option<ScanEntry> {
+    let entry = value.as_array()?;
+    let [name, size, is_dir, ..] = entry.as_slice() else {
+        return None;
+    };
+    Some(ScanEntry::new(
+        name.as_str()?,
+        byte_count(size)?,
+        is_dir.as_bool()?,
+    ))
+}
+
+fn byte_count(value: &Value) -> Option<u64> {
+    // Vala stores the unsigned bit pattern through JSON-GLib's signed int API.
+    value.as_u64().or_else(|| value.as_i64().map(|n| n as u64))
+}
+
+fn encode_entry(entry: &ScanEntry) -> Value {
+    json!([entry.name, entry.size as i64, entry.is_dir])
+}
+
+fn unix_now() -> i64 {
+    DateTime::now_utc().map_or(0, |time| time.to_unix())
+}
+
+fn age_at(then: i64, now: i64) -> String {
+    let elapsed = now.saturating_sub(then);
+    match elapsed {
+        ..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", elapsed / 60),
+        3600..=86399 => format!("{} h ago", elapsed / 3600),
+        86400..=172799 => "yesterday".into(),
+        172800..=1209599 => format!("{} days ago", elapsed / 86400),
+        _ => DateTime::from_unix_local(then)
+            .and_then(|date| date.format("%b %d"))
+            .map_or_else(|_| String::new(), |date| date.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_age_at_the_vala_boundaries() {
+        let now = 1_700_000_000;
+        for (elapsed, expected) in [
+            (-1, "just now"),
+            (59, "just now"),
+            (60, "1 min ago"),
+            (3599, "59 min ago"),
+            (3600, "1 h ago"),
+            (86399, "23 h ago"),
+            (86400, "yesterday"),
+            (172800, "2 days ago"),
+            (1209599, "13 days ago"),
+        ] {
+            assert_eq!(age_at(now - elapsed, now), expected);
+        }
+        let then = now - 1209600;
+        let date = DateTime::from_unix_local(then)
+            .unwrap()
+            .format("%b %d")
+            .unwrap();
+        assert_eq!(age_at(then, now), date.as_str());
+    }
+}

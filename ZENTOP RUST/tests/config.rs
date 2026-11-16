@@ -1,0 +1,103 @@
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use tempfile::tempdir;
+use zentop::config::{AppConfig, ProcessConfig};
+
+fn stored_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn reads_and_writes_legacy_process_preferences_by_exact_name() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("process_config.json");
+    fs::write(
+        &path,
+        r##"{
+            "Editor": {"pinned": true, "highlight_color": "#AABBCC"},
+            "Terminal": {"pinned": true},
+            "Ignored": 7
+        }"##,
+    )
+    .unwrap();
+
+    let mut config = ProcessConfig::in_dir(dir.path());
+    assert!(config.is_pinned("Editor"));
+    assert!(!config.is_pinned("editor"));
+    assert_eq!(config.highlight_color("Editor"), Some("#AABBCC"));
+    assert!(!config.is_pinned("Ignored"));
+
+    config.toggle_pin("Editor");
+    assert_eq!(config.highlight_color("Editor"), Some("#AABBCC"));
+    config.remove_highlight("Editor");
+    config.set_highlight("Terminal", "#002233");
+
+    assert_eq!(
+        stored_json(&path),
+        json!({"Terminal": {"pinned": true, "highlight_color": "#002233"}}),
+    );
+    let reloaded = ProcessConfig::in_dir(dir.path());
+    assert!(!reloaded.is_pinned("Editor"));
+    assert_eq!(reloaded.highlight_color("Editor"), None);
+    assert!(reloaded.is_pinned("Terminal"));
+    assert_eq!(reloaded.highlight_color("Terminal"), Some("#002233"));
+}
+
+#[test]
+fn updating_app_preferences_preserves_unknown_keys_and_fresh_disk_values() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("app_config.json");
+    let config = AppConfig::in_dir(dir.path());
+    fs::write(
+        &path,
+        r#"{"theme":"eva01","theme_style":"upgraded","newer":{"nested":[1,true,null]}}"#,
+    )
+    .unwrap();
+
+    assert_eq!(config.get_theme(), "eva01");
+    assert!(config.get_upgraded());
+    config.set_theme("magi");
+    assert!(config.get_upgraded());
+    config.set_upgraded(false);
+
+    assert_eq!(
+        stored_json(&path),
+        json!({
+            "theme": "magi",
+            "theme_style": "performance",
+            "newer": {"nested": [1, true, null]}
+        }),
+    );
+    let reloaded = AppConfig::in_dir(dir.path());
+    assert_eq!(reloaded.get_theme(), "magi");
+    assert!(!reloaded.get_upgraded());
+}
+
+#[test]
+fn starts_empty_for_missing_invalid_or_wrongly_typed_settings() {
+    let dir = tempdir().unwrap();
+    let config_dir = dir.path().join("legacy");
+    let app = AppConfig::in_dir(&config_dir);
+    assert_eq!(app.get_theme(), "default");
+    assert!(!app.get_upgraded());
+    app.set_upgraded(true);
+    let app_path = config_dir.join("app_config.json");
+    assert_eq!(stored_json(&app_path), json!({"theme_style": "upgraded"}));
+
+    for bad in ["{broken", "[]", r#"{"theme":17,"theme_style":true}"#] {
+        fs::write(&app_path, bad).unwrap();
+        assert_eq!(app.get_theme(), "default");
+        assert!(!app.get_upgraded());
+    }
+
+    fs::write(
+        config_dir.join("process_config.json"),
+        r#"{"Editor":{"pinned":"yes","highlight_color":9},"Terminal":{"pinned":true}}"#,
+    )
+    .unwrap();
+    let config = ProcessConfig::in_dir(&config_dir);
+    assert!(!config.is_pinned("Editor"));
+    assert_eq!(config.highlight_color("Editor"), None);
+    assert!(config.is_pinned("Terminal"));
+}

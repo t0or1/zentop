@@ -1,0 +1,158 @@
+use gtk::{cairo, gdk, glib, prelude::*};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
+use zentop::{
+    filesystems_data::ScanEntry,
+    graphs::{HISTORY_LEN, HistoryGraph, Motion, PieGraph, Slice, TreemapGraph},
+    theme::ThemeColors,
+};
+
+// GTK3 initialization is tied to one thread, so this runs in its own test binary.
+#[test]
+#[ignore = "requires an X11 or Wayland display"]
+fn graphs_render_recent_samples_and_run_transitions_only_while_mapped() {
+    gtk::init().expect("GTK display");
+    let theme = Rc::new(RefCell::new(ThemeColors::default()));
+    let history = HistoryGraph::new(theme.clone(), ["s0", "s1"], 100.0, true, 120);
+    let recent = HistoryGraph::new(theme.clone(), ["s0", "s1"], 100.0, true, 120);
+    let sample_count = HISTORY_LEN + 5;
+    for i in 0..sample_count {
+        let sample = [i as f64, f64::NAN];
+        history.push(&sample);
+        if i >= 5 {
+            recent.push(&sample);
+        }
+    }
+    let labels = Rc::new(RefCell::new(Vec::new()));
+    history.set_scale_text({
+        let labels = labels.clone();
+        move |value| {
+            labels.borrow_mut().push(value);
+            format!("{value:.1}")
+        }
+    });
+    recent.set_scale_text(|value| format!("{value:.1}"));
+    history.set_float_bottom(true);
+    recent.set_float_bottom(true);
+    assert_eq!(
+        capture(history.widget(), 240, 120),
+        capture(recent.widget(), 240, 120)
+    );
+    assert!(labels.borrow().ends_with(&[69.0, 0.0]));
+
+    theme.borrow_mut().upgraded = true;
+    let pie = PieGraph::new(theme.clone());
+    let target = PieGraph::new(theme);
+    pie.set_slices(vec![Slice::new("Previous", 1.0)]);
+    let slices = vec![Slice::new("First", 3.0), Slice::new("Second", 1.0)];
+    pie.set_slices(slices.clone());
+    target.set_slices(slices);
+    assert_eq!(
+        capture(pie.widget(), 320, 320),
+        capture(target.widget(), 320, 320)
+    );
+
+    let area = gtk::DrawingArea::new();
+    let motion = Motion::new(&area, 80_000);
+    motion.start();
+    assert!(!motion.running());
+    assert_eq!(motion.progress(), 1.0);
+    let window = offscreen(&area, 120, 60);
+    motion.start();
+    assert!(motion.running());
+    assert!(motion.progress() < 1.0);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let context = glib::MainContext::default();
+    while motion.running() {
+        assert!(
+            Instant::now() < deadline,
+            "frame clock did not finish the transition"
+        );
+        if !context.iteration(false) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert_eq!(motion.progress(), 1.0);
+    motion.start();
+    assert!(motion.running());
+    area.hide();
+    motion.start();
+    assert!(!motion.running());
+    assert_eq!(motion.progress(), 1.0);
+    // SAFETY: the local offscreen window is never used after destruction.
+    unsafe { window.destroy() };
+
+    verify_treemap_labels();
+}
+
+fn verify_treemap_labels() {
+    let theme = Rc::new(RefCell::new(ThemeColors::default()));
+    let chart = TreemapGraph::new(theme.clone());
+    let first = vec![
+        ScanEntry::new("A label long enough to elide after resizing", 32_000, true),
+        ScanEntry::new("Second directory", 20_000, true),
+    ];
+    chart.set_entries(first.clone());
+    let window = offscreen(chart.widget(), 540, 380);
+    let initial = draw(chart.widget(), 540, 380);
+    assert_eq!(initial, draw(chart.widget(), 540, 380));
+
+    chart
+        .widget()
+        .size_allocate(&gdk::Rectangle::new(0, 0, 220, 380));
+    let fresh = TreemapGraph::new(theme.clone());
+    fresh.set_entries(first);
+    assert_eq!(
+        draw(chart.widget(), 220, 380),
+        capture(fresh.widget(), 220, 380)
+    );
+
+    let updated = vec![
+        ScanEntry::new("Renamed directory", 30_000, true),
+        ScanEntry::new("A different file", 14_000, false),
+    ];
+    chart.set_entries(updated.clone());
+    let fresh = TreemapGraph::new(theme);
+    fresh.set_entries(updated);
+    assert_eq!(
+        draw(chart.widget(), 220, 380),
+        capture(fresh.widget(), 220, 380)
+    );
+    // SAFETY: the local offscreen window is never used after destruction.
+    unsafe { window.destroy() };
+}
+
+fn offscreen(widget: &gtk::DrawingArea, width: i32, height: i32) -> gtk::OffscreenWindow {
+    let window = gtk::OffscreenWindow::new();
+    window.set_default_size(width, height);
+    window.add(widget);
+    window.show_all();
+    while gtk::events_pending() {
+        gtk::main_iteration();
+    }
+    widget.size_allocate(&gdk::Rectangle::new(0, 0, width, height));
+    window
+}
+
+fn capture(widget: &gtk::DrawingArea, width: i32, height: i32) -> Vec<u8> {
+    let window = offscreen(widget, width, height);
+    let pixels = draw(widget, width, height);
+    // SAFETY: the local offscreen window and its child are not used again.
+    unsafe { window.destroy() };
+    pixels
+}
+
+fn draw(widget: &gtk::DrawingArea, width: i32, height: i32) -> Vec<u8> {
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).unwrap();
+    let cr = cairo::Context::new(&surface).unwrap();
+    widget.draw(&cr);
+    let mut pixels = Vec::new();
+    surface
+        .with_data(|data| pixels.extend_from_slice(data))
+        .unwrap();
+    pixels
+}

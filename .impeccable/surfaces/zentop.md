@@ -1,7 +1,7 @@
 ---
 version: 1
 slug: "main-py"
-primary_target: "src/window.vala"
+primary_target: "ZENTOP RUST/src/window.rs"
 related_targets: ["themes"]
 ---
 

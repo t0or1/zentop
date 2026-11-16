@@ -1,99 +1,153 @@
-#!/bin/bash
-# Installs zentop for the current user: no root needed.
-#   bash install.sh                build if needed, install, add the menu entry
-#   bash install.sh --uninstall    remove all of it (settings in ~/.config stay)
-#   bash install.sh --rapl         let your user read the RAPL power counters
-#                                  (CPU package, cores, DRAM); asks for sudo once
-#   bash install.sh --remove-rapl  undo --rapl
-set -e
-cd "$(dirname "$0")"
-DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
-DEST="$DATA/zentop"
-BIN="$HOME/.local/bin/zentop"
-DESKTOP="$DATA/applications/zentop.desktop"
-RULE=/etc/udev/rules.d/70-zentop-rapl.rules
-ME="${SUDO_USER:-$USER}"
+#!/usr/bin/env bash
+# Install ZENTOP for the current user from source or an extracted release.
+set -euo pipefail
 
-# Since 2020 (the PLATYPUS side-channel fix) the kernel makes RAPL energy
-# counters root-only. This udev rule hands them to a "rapl" group at every
-# boot and adds you to it: readable by you, still not by everyone.
-if [ "$1" = "--rapl" ]; then
-    getent group rapl >/dev/null || sudo groupadd --system rapl
-    sudo usermod -aG rapl "$ME"
-    sudo tee "$RULE" >/dev/null << 'RULES'
-# zentop: let the "rapl" group read the RAPL energy counters (root-only by default)
+usage() {
+    printf 'Usage: bash %s [--uninstall | --rapl | --remove-rapl]\n' "$0" >&2
+    exit 2
+}
+
+if (( $# > 1 )); then usage; fi
+action=${1-}
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+crate_dir="$project_dir/ZENTOP RUST"
+data_dir=${XDG_DATA_HOME:-$HOME/.local/share}
+[[ $data_dir == /* ]] || data_dir=$HOME/.local/share
+install_dir="$data_dir/zentop"
+releases_dir="$install_dir/rust-releases"
+executable="$install_dir/zentop"
+desktop_dir="$data_dir/applications"
+menu="$desktop_dir/zentop.desktop"
+bin_dir="$HOME/.local/bin"
+rapl_rule=/etc/udev/rules.d/70-zentop-rapl.rules
+legacy_rapl_rule=/etc/udev/rules.d/70-intel-rapl.rules
+
+case $action in
+    --rapl)
+        user=${SUDO_USER:-$(id -un)}
+        getent group rapl >/dev/null || sudo groupadd --system rapl
+        sudo usermod -aG rapl "$user"
+        sudo tee "$rapl_rule" >/dev/null << 'RULES'
+# zentop: allow the rapl group to read the powercap energy counters.
 ACTION=="add", SUBSYSTEM=="powercap", KERNEL=="intel-rapl:*|intel-rapl-mmio:*", RUN+="/usr/bin/chgrp rapl /sys%p/energy_uj", RUN+="/usr/bin/chmod g+r /sys%p/energy_uj"
 RULES
-    # an older hand-made rule doing the same thing would only duplicate this one
-    if [ -f /etc/udev/rules.d/70-intel-rapl.rules ] && grep -q "chgrp rapl" /etc/udev/rules.d/70-intel-rapl.rules; then
-        sudo rm /etc/udev/rules.d/70-intel-rapl.rules
-        echo "Replaced /etc/udev/rules.d/70-intel-rapl.rules with $RULE."
+        if [[ -f $legacy_rapl_rule ]] && grep -q 'chgrp rapl' "$legacy_rapl_rule"; then
+            sudo rm -- "$legacy_rapl_rule"
+        fi
+        if sudo udevadm control --reload 2>/dev/null &&
+           sudo udevadm trigger --subsystem-match=powercap --action=add 2>/dev/null; then
+            printf 'Log out and back in to use the rapl group.\n'
+        else
+            printf 'RAPL rule installed. Reboot once to apply it.\n'
+        fi
+        exit 0
+        ;;
+    --remove-rapl)
+        user=${SUDO_USER:-$(id -un)}
+        sudo rm -f -- "$rapl_rule"
+        sudo gpasswd -d "$user" rapl 2>/dev/null || true
+        sudo udevadm control --reload 2>/dev/null || true
+        printf 'RAPL access removed. The counters return to root-only access after reboot.\n'
+        exit 0
+        ;;
+    ''|--uninstall) ;;
+    *) usage ;;
+esac
+
+if [[ -z $action && $executable == *[[:cntrl:]=]* ]]; then
+    printf 'The installation path cannot be used in a desktop launcher: %s\n' "$executable" >&2
+    exit 1
+fi
+
+mkdir -p -- "$install_dir"
+exec {lock_fd}>>"$install_dir/.install.lock"
+flock "$lock_fd"
+for path in "$executable" "$menu" "$bin_dir/zentop"; do
+    if [[ -d $path && ! -L $path ]]; then
+        printf 'Cannot replace a directory at %s\n' "$path" >&2
+        exit 1
     fi
-    # apply now, without a reboot (if udev isn't running, the next boot applies it)
-    if sudo udevadm control --reload 2>/dev/null && \
-       sudo udevadm trigger --subsystem-match=powercap --action=add 2>/dev/null; then
-        echo "RAPL is readable by the rapl group, and $ME is in it."
-        echo "Log out and back in once, so your session picks up the group."
-    else
-        echo "Rule installed and $ME added to the rapl group. Reboot once to apply it."
+done
+
+if [[ $action == --uninstall ]]; then
+    rm -f -- "$executable" "$menu" "$bin_dir/zentop"
+    rm -rf -- "$releases_dir" "$install_dir/themes" "$install_dir/fonts"
+    # Keep the lock file so another installer always locks the same inode.
+    printf 'ZENTOP removed. User settings were kept.\n'
+    if [[ -f $rapl_rule ]]; then
+        printf 'To revoke RAPL access, run bash "%s" --remove-rapl.\n' "$0"
     fi
     exit 0
 fi
 
-if [ "$1" = "--remove-rapl" ]; then
-    sudo rm -f "$RULE"
-    sudo gpasswd -d "$ME" rapl 2>/dev/null || true
-    sudo udevadm control --reload 2>/dev/null || true
-    echo "RAPL access removed; the counters go back to root-only at the next reboot."
-    exit 0
+if [[ -f $crate_dir/Cargo.toml ]]; then
+    cargo build --release --locked --manifest-path "$crate_dir/Cargo.toml" --target-dir "$crate_dir/target"
+    binary="$crate_dir/target/release/zentop"
+elif [[ -f $project_dir/zentop && -x $project_dir/zentop ]]; then
+    binary="$project_dir/zentop"
+else
+    printf 'The Rust source tree or the release binary must be beside the installer.\n' >&2
+    exit 1
 fi
 
-if [ "$1" = "--uninstall" ]; then
-    rm -rf "$DEST" "$BIN" "$DESKTOP"
-    echo "zentop removed."
-    [ -f "$RULE" ] && echo "RAPL access is still set up; undo it with: bash install.sh --remove-rapl"
-    exit 0
+mkdir -p -- "$releases_dir" "$desktop_dir" "$bin_dir"
+stage= desktop_stage= bin_stage=
+cleanup() {
+    if [[ -n $stage ]]; then rm -rf -- "$stage"; fi
+    if [[ -n $desktop_stage ]]; then rm -f -- "$desktop_stage"; fi
+    if [[ -n $bin_stage ]]; then rm -rf -- "$bin_stage"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+stage=$(mktemp -d -- "$releases_dir/.install.XXXXXX")
+desktop_stage=$(mktemp -- "$desktop_dir/.zentop.XXXXXX")
+bin_stage=$(mktemp -d -- "$bin_dir/.zentop.XXXXXX")
+mkdir -- "$stage/bundle"
+install -m 755 -- "$binary" "$stage/bundle/zentop"
+cp -RL -- "$project_dir/themes" "$project_dir/fonts" "$stage/bundle/"
+test -s "$stage/bundle/themes/default.css"
+test -s "$stage/bundle/themes/upgraded/default.css"
+test -s "$stage/bundle/fonts/Inter-Regular.otf"
+
+bundle_digest() {
+    (cd -- "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum
+}
+digest=$(bundle_digest "$stage/bundle")
+release_name=${digest%% *}
+release_dir="$releases_dir/$release_name"
+if [[ -e $release_dir || -L $release_dir ]]; then
+    if [[ ! -x $release_dir/zentop ]] || [[ $(bundle_digest "$release_dir") != "$digest" ]]; then
+        release_name+=".${stage##*.}"
+        release_dir="$releases_dir/$release_name"
+    fi
+fi
+if [[ ! -d $release_dir ]]; then
+    mv -T -- "$stage/bundle" "$release_dir"
 fi
 
-# a release package ships the binary; a source checkout builds it
-[ -x ./zentop ] || bash build.sh
-mkdir -p "$DEST" "$(dirname "$BIN")" "$(dirname "$DESKTOP")"
-install -m 755 zentop "$DEST/zentop"
-rm -rf "$DEST/themes" "$DEST/fonts"
-cp -r themes fonts "$DEST/"
-ln -sf "$DEST/zentop" "$BIN"
-cat > "$DESKTOP" << DESK
+# Escape the Exec value once for a desktop-entry string and once for argv.
+exec_value=$(printf '%s' "$executable" | sed -e 's/\\/\\\\\\\\/g' -e 's/["$`]/\\\\&/g' -e 's/%/%%/g')
+cat > "$desktop_stage" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=zentop
 GenericName=System Monitor
 Comment=Processes, resources, power, temperatures and disks
-Exec=$DEST/zentop
+Exec=/usr/bin/env -- "$exec_value"
 Icon=utilities-system-monitor
 Categories=System;Monitor;GTK;
 Keywords=task;process;cpu;memory;temperature;power;
 Terminal=false
 StartupNotify=true
-DESK
-echo "Installed zentop $("$DEST/zentop" --version | cut -d' ' -f2) in $DEST"
-echo "Run it from your app menu, or with: zentop  (needs ~/.local/bin in PATH)"
+DESKTOP
+chmod 644 -- "$desktop_stage"
+ln -s -- "$executable" "$bin_stage/zentop"
+ln -s -- "rust-releases/$release_name/zentop" "$stage/zentop"
 
-# RAPL counters present but root-only, and not set up yet: offer it once.
-# Only when someone is at the keyboard; scripts and pipes just get the tip.
-rapl_locked=false
-for f in /sys/class/powercap/intel-rapl:*/energy_uj; do
-    [ -e "$f" ] && [ ! -r "$f" ] && rapl_locked=true && break
-done
-if $rapl_locked && [ ! -f "$RULE" ]; then
-    if [ -t 0 ]; then
-        echo
-        echo "CPU power readings (RAPL) are root-only on this kernel."
-        read -r -p "Let your user read them? Asks for sudo once. [y/N] " answer
-        case "$answer" in
-            [yY]*) exec bash "$0" --rapl ;;
-            *) echo "Skipped. You can do it later with: bash install.sh --rapl" ;;
-        esac
-    else
-        echo "Tip: bash install.sh --rapl lets zentop show CPU power (RAPL) without sudo."
-    fi
-fi
+# Publish the executable last. The old and new launchers use the same path.
+mv -Tf -- "$desktop_stage" "$menu"
+mv -Tf -- "$bin_stage/zentop" "$bin_dir/zentop"
+mv -Tf -- "$stage/zentop" "$executable"
+printf 'Installed ZENTOP Rust. Open zentop from your application menu.\n'

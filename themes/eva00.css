@@ -4,6 +4,8 @@
    no transitions, no box-shadow, no gradients, no text-shadow -- each of
    those makes GTK redraw more than it needs to. */
 
+@import url("common/selection.css");
+
 /* ---- performance: kill default animations and effects ---- */
 button, entry, combobox button, menuitem, checkbutton check, radiobutton radio,
 scrollbar slider, treeview header button, stackswitcher button, spinbutton button,

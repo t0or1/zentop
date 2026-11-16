@@ -20,12 +20,12 @@ Not a terminal monitor (htop/btop) and not a stock GTK app: native GTK, deep pro
 - Tabs: Processes (flat/tree table, sortable, filter, search, pause), Resources (General measurements: per-core CPU and CPU/memory/swap/network graphs; Power consumption; Temperatures), Pie Graph (top consumers), File Systems (partition table + treemap/pie disk breakdown), Themes (live switcher).
 - Right-click process menu: Pin to Top, End/Kill/Stop/Continue, Change Priority, CPU Affinity, Open File Location, Highlight Color, Properties.
 - Config persisted in ~/.config/system-monitor-pp/ (process_config.json, app_config.json).
-- One implementation: native Vala + GTK3 (src/), reading /proc and /sys directly.
+- A native Rust and GTK3 implementation (`ZENTOP RUST/src/`) reads `/proc` and `/sys` directly.
 
 ## Capabilities and Constraints
 - Performance is a hard constraint: GTK3 CSS must stay cheap to render (no transitions, shadows or gradients that add redraw cost); refresh paths already optimized and must not regress.
 - UI copy is English.
-- Themes are plain GTK3 CSS files in themes/, one per theme, listed in THEMES in src/theme.vala.
+- The catalog in `ZENTOP RUST/src/theme.rs` maps themes to their Performance and Upgraded GTK3 stylesheets under `themes/`.
 
 ## Brand Commitments
 - Name: zentop.

@@ -1,0 +1,98 @@
+/* zentop UPGRADED theme: eva00. The performance theme (eva00.css) plus a
+   layer of depth and motion: gradients, soft shadows, glows, rounded
+   corners and short transitions on state changes (hover, checked, focus).
+   Nothing here loops: every animation runs once when something changes,
+   so an idle window still redraws nothing. The app adds smooth graphs
+   and eased bars on top while an upgraded theme is active. */
+@import url("../eva00.css");
+
+/* ---- motion: brief, ease-out, only on state changes ---- */
+button, stackswitcher button, combobox button, entry, .search-entry, spinbutton,
+scrollbar slider, treeview header button, checkbutton check, radiobutton radio,
+.zt-theme-row, .zt-stat-value {
+    transition: color 160ms cubic-bezier(0.2, 0, 0, 1),
+                background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                border-color 160ms cubic-bezier(0.2, 0, 0, 1),
+                box-shadow 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ---- header: lit from above, floating over the content ---- */
+.zt-header {
+    background-image: linear-gradient(to bottom, shade(#07101A, 1.6), #07101A 85%);
+    box-shadow: 0 1px 0 #213448, 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+.title-label { color: #E3F0F8; text-shadow: 0 0 14px alpha(#FF8C1A, 0.55); }
+stackswitcher.pill-switcher button {
+    border-bottom: none;
+    box-shadow: inset 0 -2px 0 transparent;
+}
+stackswitcher.pill-switcher button:hover {
+    background-image: linear-gradient(to top, alpha(#FF8C1A, 0.10), transparent 80%);
+}
+stackswitcher.pill-switcher button:checked {
+    border-bottom: none;
+    background-image: linear-gradient(to top, alpha(#FF8C1A, 0.22), transparent 85%);
+    box-shadow: inset 0 -2px 0 #FF8C1A;
+}
+stackswitcher.zt-subtabs button { border-bottom: none; box-shadow: inset 0 -2px 0 transparent; }
+stackswitcher.zt-subtabs button:checked {
+    border-bottom: none;
+    box-shadow: inset 0 -2px 0 #FF8C1A;
+    background-image: linear-gradient(to top, alpha(#FF8C1A, 0.14), transparent 80%);
+}
+.zt-stat-value.zt-hot { text-shadow: 0 0 10px alpha(#FFA347, 0.6); }
+
+/* ---- controls: raised surfaces, accent glow when active ---- */
+combobox button, button.tree-toggle, dialog button, .props-dialog button {
+    background-image: linear-gradient(to bottom, shade(#12202F, 1.25), #12202F);
+    border-radius: 6px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 alpha(white, 0.05);
+}
+combobox button:hover, button.tree-toggle:hover, dialog button:hover {
+    border-color: alpha(#FF8C1A, 0.7);
+    box-shadow: 0 2px 10px alpha(#FF8C1A, 0.22), inset 0 1px 0 alpha(white, 0.06);
+}
+button.tree-toggle:checked {
+    background-image: linear-gradient(to bottom, shade(#1F3A52, 1.3), #1F3A52);
+    box-shadow: 0 0 0 1px #FF8C1A, 0 0 14px alpha(#FF8C1A, 0.35);
+}
+button.zt-icon-btn { border-radius: 6px; }
+button.zt-icon-btn:checked { box-shadow: 0 0 12px alpha(#FF8C1A, 0.35); }
+entry, .search-entry, spinbutton, spinbutton entry {
+    border-radius: 6px;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+entry:focus, .search-entry:focus {
+    box-shadow: 0 0 0 3px alpha(#FF8C1A, 0.25), inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* ---- tables ---- */
+treeview.data-table header button {
+    background-image: linear-gradient(to bottom, #0A1420, shade(#0A1420, 1.25));
+}
+treeview.data-table header button:hover { color: #E3F0F8; }
+
+/* ---- meters: rounded, lit, with a halo ---- */
+progressbar trough { border-radius: 4px; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4); }
+progressbar progress { border-radius: 4px; }
+progressbar.cpu-bar progress {
+    background-image: linear-gradient(to right, shade(#FF8C1A, 0.8), shade(#FF8C1A, 1.2));
+    box-shadow: 0 0 0 1px alpha(#FF8C1A, 0.35);   /* a sharp halo: a blurred glow is re-blurred every frame the bar moves */
+}
+progressbar.ram-bar progress {
+    background-image: linear-gradient(to right, shade(#7FD4F0, 0.8), shade(#7FD4F0, 1.2));
+    box-shadow: 0 0 0 1px alpha(#7FD4F0, 0.35);   /* a sharp halo: a blurred glow is re-blurred every frame the bar moves */
+}
+progressbar.swap-bar progress {
+    background-image: linear-gradient(to right, shade(#E4572E, 0.8), shade(#E4572E, 1.2));
+    box-shadow: 0 0 0 1px alpha(#E4572E, 0.35);   /* a sharp halo: a blurred glow is re-blurred every frame the bar moves */
+}
+
+/* ---- scrollbars ---- */
+scrollbar slider { border-radius: 8px; }
+scrollbar slider:hover { background-color: #FF8C1A; }
+
+/* ---- themes tab: cards ---- */
+.zt-theme-row { border-radius: 8px; padding: 10px 12px; border-bottom-color: transparent; margin-bottom: 4px; }
+.zt-theme-row:hover { background-color: alpha(#FF8C1A, 0.08); }
+checkbutton check:checked, radiobutton radio:checked { box-shadow: 0 0 10px alpha(#FF8C1A, 0.55); }

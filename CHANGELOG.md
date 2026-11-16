@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.101.0
 
+* **Rust release.** ZENTOP now ships a Rust binary with GTK3, the existing themes and support for existing settings and disk caches. `install.sh` installs from source or from a prebuilt release archive and retains the RAPL and uninstall options.
+* **GPU memory.** Resources shows memory usage and history per GPU. Processes can show sortable VRAM and GPU RAM columns, and Properties shows per-process readings when available.
+* **Process controls and disk cache.** Sort, filter and switch views immediately using the latest process sample. Byte and CPU readings update correctly at rounding boundaries. Cached disk scans retain the original item count after compaction.
+
+* **Upgraded themes.** The Themes tab now has two sub-tabs:
+    * **PERFORMANCE THEMES:** the 6 themes as they were.
+    * **UPGRADED THEMES:** the same 6 palettes with depth and motion:
+        * lit header and controls, glowing tabs and meters, rounded tiles and chips;
+        * crossfades between tabs, slides between sub-pages;
+        * curved graphs that slide as each sample arrives;
+        * a shaded pie that eases between shares and names its biggest slice;
+        * bars that ease to new values.
+    * Nothing loops; animations run only after a change, at up to 30 fps. Measured cost: Resources ~1.5% of a core instead of ~0.1%, Pie Graph ~0.9% instead of ~0.3%. The choice is saved, and performance stays the default.
 * **Resources names the hardware:**
     * **CPU:** the processor model, and each core's current clock speed next to its name.
     * **Memory:** type, speed and modules ("DDR4 · 3200 MT/s · 2 × 16 GB", soldered vs SODIMM), from the DMI records systemd keeps readable.
@@ -25,7 +38,7 @@
 * **Sensors:** locked RAPL rows no longer redraw every second.
 * **Fixes:**
     * The process table could overflow the window by ~60 px after its column widths locked.
-    * `build.sh` reported success when compilation failed, keeping the old binary.
+    * A failed build keeps the previous installation in place.
 
 ## 0.100 — first release
 

@@ -165,7 +165,13 @@ All tokens in the frontmatter are the DEFAULT (GitHub Dark) values. Each theme f
 
 ## Elevation & Depth
 
-None. Depth comes from flat planes (strip, then ground, then surface) and 1px rules. Shadows, gradients and transitions are explicitly turned off in every theme for render cost.
+Performance themes have none. Depth comes from flat planes (strip, then ground, then surface) and 1px rules. Shadows, gradients and transitions are explicitly turned off for render cost.
+
+Upgraded themes (`themes/upgraded/<id>.css`) import their performance theme and add one layer of depth and motion:
+- **Depth:** the header is lit from above and casts a soft shadow, controls are raised surfaces, meters glow in their own colour, and the treemap and pie are shaded.
+- **Motion:** 160–200 ms ease-out transitions on hover, checked and focus; a 160 ms crossfade between tabs and a 220 ms slide between sub-pages.
+- **Graphs:** curves instead of polylines, and the plot slides one step as each sample arrives (300 ms). The pie eases between shares (400 ms) and the bars ease to new values (280 ms). Animation frames are capped at 30 per second.
+- **The rule:** nothing loops. Every animation starts from a change and ends, so an idle window draws nothing in either tier.
 
 ## Shapes
 
@@ -180,7 +186,7 @@ GTK StackSwitcher, not homogeneous. Each tab is transparent with a 2px bottom bo
 The combobox, tree toggle, search entry and buttons share one recipe: surface background, 1px rule border, 4px radius and 24px minimum height.
 
 ### Load-band table (signature)
-A TreeView drawn with one text cell (`src/table_text.vala`). Each cell's ink role and weight is a single model int, resolved against the theme at draw time. The cell keeps the shaped text of every value it has drawn. A pinned row gets a symbolic pin icon, in the row's ink, after a 600-weight name.
+A TreeView drawn with one text cell (`ZENTOP RUST/src/table_text.rs`). Each cell's ink role and weight is a single model int, resolved against the theme at draw time. The cell keeps the shaped text of every value it has drawn. A pinned row gets a symbolic pin icon, in the row's ink, after a 600-weight name.
 
 ### Graphs
 Cairo DrawingAreas on the graph ground with a hairline grid. History graphs pin the newest sample to the right edge and draw a 0.16-alpha fill under a 1.5px stroke. The treemap picks label ink per tile for contrast.
@@ -193,7 +199,8 @@ Cairo DrawingAreas on the graph ground with a hairline grid. History graphs pin 
 - Do update widgets by setting text or values; build them once.
 
 ### Don't:
-- Don't add transitions, box-shadow, gradients or text-shadow; they cost frame time.
+- Don't add transitions, box-shadow, gradients or text-shadow to a performance theme; they cost frame time. Upgraded themes are where they live.
+- Don't add an animation that loops or runs without a change behind it.
 - Don't hard-code colours in the code.
 - Don't use letter-spacing on free-standing labels that contain spaces.
 - Don't use per-cell `cell_data_func` on the process table.

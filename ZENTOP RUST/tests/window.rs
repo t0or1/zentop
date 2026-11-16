@@ -1,0 +1,174 @@
+use gtk::{gio, glib, prelude::*};
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+use zentop::{
+    config::AppConfig,
+    theme::{THEMES, register_app_fonts},
+    window::ZentopWindow,
+};
+
+#[test]
+#[ignore = "requires an X11 or Wayland display"]
+fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
+    register_app_fonts();
+    let app = gtk::Application::new(None, gio::ApplicationFlags::NON_UNIQUE);
+    app.register(None::<&gio::Cancellable>).unwrap();
+
+    let fixture = tempfile::tempdir().unwrap();
+    let config_path = fixture.path().join("app_config.json");
+    fs::write(
+        &config_path,
+        r#"{"theme":"default","theme_style":"performance","keep":{"nested":"value"}}"#,
+    )
+    .unwrap();
+    let window = ZentopWindow::with_config(&app, AppConfig::in_dir(fixture.path()));
+    let widget = window.widget();
+    widget.present();
+    assert_eq!(widget.title().as_deref(), Some("zentop"));
+    assert_eq!(widget.default_size(), (1440, 900));
+    let root = widget.child().and_downcast::<gtk::Box>().unwrap();
+    let stack = root.children()[1].clone().downcast::<gtk::Stack>().unwrap();
+    assert_eq!(stack.visible_child_name().as_deref(), Some("processes"));
+    assert_eq!(stack.transition_type(), gtk::StackTransitionType::None);
+
+    let processes = stack
+        .child_by_name("processes")
+        .and_downcast::<gtk::Box>()
+        .unwrap();
+    let scroller = processes.children()[1]
+        .clone()
+        .downcast::<gtk::ScrolledWindow>()
+        .unwrap();
+    let table = scroller.child().and_downcast::<gtk::TreeView>().unwrap();
+    let model = table.model().unwrap();
+    let toolbar = processes.children()[0]
+        .clone()
+        .downcast::<gtk::Box>()
+        .unwrap();
+    let pause = toolbar
+        .children()
+        .into_iter()
+        .find(|child| child.tooltip_text().as_deref() == Some("Pause table updates"))
+        .and_downcast::<gtk::ToggleButton>()
+        .unwrap();
+    assert_eq!(model.iter_n_children(None), 0);
+    pause.set_active(true);
+    let deadline = Instant::now() + Duration::from_millis(350);
+    let context = glib::MainContext::default();
+    while Instant::now() < deadline {
+        context.iteration(false);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        model.iter_n_children(None),
+        0,
+        "a pending scan updated the paused table"
+    );
+    pause.set_active(false);
+    wait_until(|| model.iter_n_children(None) > 0);
+
+    let holder = |name| {
+        stack
+            .child_by_name(name)
+            .and_downcast::<gtk::Box>()
+            .unwrap()
+    };
+    for (id, title) in [
+        ("resources", "RESOURCES"),
+        ("piegraph", "PIE GRAPH"),
+        ("filesystems", "FILE SYSTEMS"),
+        ("themes", "THEMES"),
+    ] {
+        let placeholder = holder(id);
+        assert_eq!(stack.child_property::<String>(&placeholder, "title"), title);
+        assert!(placeholder.children().is_empty());
+        stack.set_visible_child_name(id);
+        assert_eq!(placeholder.children().len(), 1);
+    }
+
+    stack.set_visible_child_name("resources");
+    let resource_tab = holder("resources").children()[0]
+        .clone()
+        .downcast::<gtk::Box>()
+        .unwrap();
+    let resource_pages = resource_tab.children()[1]
+        .clone()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+    let gpu = resource_pages
+        .child_by_name("gpu")
+        .and_downcast::<gtk::Box>()
+        .unwrap();
+    assert!(gpu.children().is_empty());
+    resource_pages.set_visible_child_name("gpu");
+    assert_eq!(gpu.children().len(), 1);
+    wait_until(|| gpu_readings_arrived(gpu.upcast_ref()));
+    stack.set_visible_child_name("themes");
+
+    let theme_tab = holder("themes").children()[0]
+        .clone()
+        .downcast::<gtk::Box>()
+        .unwrap();
+    let themes = theme_tab.children()[1]
+        .clone()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+    themes.set_visible_child_name("upgraded");
+    let page = themes
+        .child_by_name("upgraded")
+        .and_downcast::<gtk::Box>()
+        .unwrap();
+    let row = page.children()[3]
+        .downcast_ref::<gtk::EventBox>()
+        .unwrap()
+        .child()
+        .and_downcast::<gtk::Box>()
+        .unwrap();
+    row.children()[0]
+        .downcast_ref::<gtk::RadioButton>()
+        .unwrap()
+        .set_active(true);
+    assert_eq!(stack.transition_type(), gtk::StackTransitionType::Crossfade);
+    assert_eq!(stack.transition_duration(), 160);
+    assert_eq!(
+        themes.transition_type(),
+        gtk::StackTransitionType::SlideLeftRight
+    );
+    assert_eq!(themes.transition_duration(), 220);
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
+    assert_eq!(persisted["theme"], THEMES[1].id);
+    assert_eq!(persisted["theme_style"], "upgraded");
+    assert_eq!(persisted["keep"]["nested"], "value");
+
+    // SAFETY: the test doesn't use the window after destroying it.
+    unsafe { widget.destroy() };
+    assert!(app.windows().is_empty());
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let context = glib::MainContext::default();
+    while !ready() {
+        assert!(
+            Instant::now() < deadline,
+            "waiting for a worker result timed out"
+        );
+        context.iteration(false);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn gpu_readings_arrived(widget: &gtk::Widget) -> bool {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        return matches!(
+            label.label().as_str(),
+            "GPU" | "No GPU memory readings are available."
+        );
+    }
+    widget
+        .downcast_ref::<gtk::Container>()
+        .is_some_and(|container| container.children().iter().any(gpu_readings_arrived))
+}

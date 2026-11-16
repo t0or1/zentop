@@ -1,0 +1,30 @@
+use std::{
+    fs::{DirBuilder, File},
+    io::{self, BufWriter, Write},
+    os::unix::fs::DirBuilderExt,
+    path::Path,
+};
+use tempfile::NamedTempFile;
+
+pub(crate) fn write(
+    path: &Path,
+    directory_mode: u32,
+    encode: impl FnOnce(&mut BufWriter<&mut File>) -> serde_json::Result<()>,
+) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    DirBuilder::new()
+        .recursive(true)
+        .mode(directory_mode)
+        .create(parent)?;
+    let mut temp = NamedTempFile::new_in(parent)?;
+    {
+        let mut writer = BufWriter::new(temp.as_file_mut());
+        encode(&mut writer)?;
+        writer.flush()?;
+    }
+    temp.persist(path)?;
+    Ok(())
+}

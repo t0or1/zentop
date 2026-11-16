@@ -1,0 +1,22 @@
+/* ZENTOP paints the indicator surface. Suppress GTK themes' complete
+   checkbox and radio artwork so it doesn't draw a second control inside. */
+checkbutton check,
+radiobutton radio {
+    -gtk-icon-source: none;
+}
+
+radiobutton radio {
+    min-width: 10px;
+    min-height: 10px;
+    padding: 3px;
+    border-radius: 50%;
+    background-clip: content-box;
+}
+
+checkbutton check {
+    border-radius: 3px;
+}
+
+checkbutton check:checked {
+    -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+}

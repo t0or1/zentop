@@ -1,0 +1,157 @@
+use crate::{
+    graphs::ColorChip,
+    theme::THEMES,
+    util::{AppContext, ui},
+};
+use gtk::{glib, prelude::*};
+use std::{cell::Cell, rc::Rc};
+
+const PERFORMANCE_NOTE: &str =
+    "Flat and still: no shadows, gradients or animation. The lightest to draw; the default.";
+const UPGRADED_NOTE: &str = "The same palettes with depth and motion: lit surfaces, glowing meters, short transitions, \
+     smooth curved graphs that scroll, and charts that ease between values. \
+     Animations only run when something changes, at up to 30 frames per second. They cost more CPU: \
+     Resources goes from about 0.1% to 1.5% of one core while it's on screen, Pie Graph from 0.3% to 0.9%.";
+
+pub struct ThemesTab {
+    widget: gtk::Box,
+    chips: Vec<ColorChip>,
+    radios: Vec<(gtk::RadioButton, &'static str, bool)>,
+    restoring_selection: Rc<Cell<bool>>,
+}
+
+impl ThemesTab {
+    pub fn new(
+        ctx: &AppContext,
+        current: &str,
+        current_upgraded: bool,
+        chosen: impl Fn(&str, bool) + 'static,
+    ) -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let pages = gtk::Stack::new();
+        let switcher = gtk::StackSwitcher::new();
+        switcher.set_stack(Some(&pages));
+        switcher.set_halign(gtk::Align::Start);
+        switcher.style_context().add_class("zt-subtabs");
+        ui::margins(&switcher, 20, 20, 12, 0);
+        widget.pack_start(&switcher, false, false, 0);
+
+        let mut chips = Vec::with_capacity(THEMES.len() * 6);
+        let mut radios: Vec<(gtk::RadioButton, &'static str, bool)> =
+            Vec::with_capacity(THEMES.len() * 2);
+        for (upgraded, name, title, heading, note) in [
+            (
+                false,
+                "performance",
+                "PERFORMANCE THEMES",
+                "PERFORMANCE  ·  SELECT A THEME",
+                PERFORMANCE_NOTE,
+            ),
+            (
+                true,
+                "upgraded",
+                "UPGRADED THEMES",
+                "UPGRADED  ·  SELECT A THEME",
+                UPGRADED_NOTE,
+            ),
+        ] {
+            let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            ui::margins(&page, 20, 20, 14, 0);
+            page.pack_start(&ui::section_label(heading), false, false, 0);
+            let note = ui::label(note, "theme-desc", 0.0);
+            note.set_line_wrap(true);
+            note.set_max_width_chars(110);
+            note.set_margin_top(4);
+            note.set_margin_bottom(8);
+            page.pack_start(&note, false, false, 0);
+
+            for theme in THEMES {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+                row.style_context().add_class("zt-theme-row");
+                let radio = radios
+                    .last()
+                    .map_or_else(gtk::RadioButton::new, |(member, _, _)| {
+                        gtk::RadioButton::from_widget(member)
+                    });
+                radio.set_active(theme.id == current && upgraded == current_upgraded);
+                row.pack_start(&radio, false, false, 0);
+
+                let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                text.pack_start(&ui::label(theme.name, "theme-name", 0.0), false, false, 0);
+                text.pack_start(&ui::label(theme.desc, "theme-desc", 0.0), false, false, 0);
+                row.pack_start(&text, true, true, 0);
+
+                let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                for hex in [theme.c1, theme.c2, theme.c3] {
+                    let chip = ColorChip::fixed(ctx.theme.clone(), hex, 16, true);
+                    swatches.pack_start(chip.widget(), false, false, 0);
+                    chips.push(chip);
+                }
+                row.pack_start(&swatches, false, false, 0);
+
+                let hit = gtk::EventBox::new();
+                hit.add(&row);
+                let target = radio.clone();
+                hit.connect_button_press_event(move |_, _| {
+                    target.set_active(true);
+                    glib::Propagation::Stop
+                });
+                page.pack_start(&hit, false, false, 0);
+                radios.push((radio, theme.id, upgraded));
+            }
+            pages.add_titled(&page, name, title);
+        }
+
+        switcher.set_homogeneous(false);
+        ctx.add_stack(&pages);
+        widget.pack_start(&pages, true, true, 0);
+        pages.show_all();
+        pages.set_visible_child_name(if current_upgraded {
+            "upgraded"
+        } else {
+            "performance"
+        });
+
+        // Both pages share a radio group. Setting its initial selection
+        // must not reload the window's stylesheet or write preferences.
+        let chosen = Rc::new(chosen);
+        let restoring_selection = Rc::new(Cell::new(false));
+        for &(ref radio, id, upgraded) in &radios {
+            let chosen = chosen.clone();
+            let restoring_selection = restoring_selection.clone();
+            radio.connect_toggled(move |radio| {
+                if radio.is_active() && !restoring_selection.get() {
+                    chosen(id, upgraded);
+                }
+            });
+        }
+        Self {
+            widget,
+            chips,
+            radios,
+            restoring_selection,
+        }
+    }
+
+    pub fn widget(&self) -> &gtk::Box {
+        &self.widget
+    }
+
+    pub(crate) fn restore_selection(&self, id: &str, upgraded: bool) {
+        if let Some((radio, _, _)) = self
+            .radios
+            .iter()
+            .find(|(_, name, style)| *name == id && *style == upgraded)
+        {
+            self.restoring_selection.set(true);
+            radio.set_active(true);
+            self.restoring_selection.set(false);
+        }
+    }
+
+    pub fn redraw(&self) {
+        for chip in &self.chips {
+            chip.widget().queue_draw();
+        }
+    }
+}
