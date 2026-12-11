@@ -78,6 +78,7 @@ struct Identity {
     started: Arc<str>,
     started_day: i32,
     cpu: Option<(i64, Instant)>,
+    status_file: Option<File>,
     io_file: IoFile,
     io: Option<IoSample>,
 }
@@ -122,6 +123,13 @@ impl PidState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Details {
+    Pie,
+    Table,
+    TableWithIo,
+}
+
 pub struct ProcessCache {
     root: PathBuf,
     states: HashMap<i32, PidState>,
@@ -131,7 +139,18 @@ pub struct ProcessCache {
     page_size: u64,
     boot_time: i64,
     tick: u64,
+    was_pie: bool,
     file_cache_slots: usize,
+    status_cache_slots: usize,
+}
+
+// Reserve stat and I/O first. Otherwise a third descriptor per process
+// displaces hot stat files on desktops with a low RLIMIT_NOFILE.
+fn cache_slots(limit: u64) -> (usize, usize) {
+    let budget = limit.saturating_sub(64); // GTK, disk scans and temporary reads
+    let main = (budget / 2).min(4096);
+    let status = (budget - 2 * main).min(main);
+    (main as usize, status as usize)
 }
 
 impl Default for ProcessCache {
@@ -161,6 +180,8 @@ impl ProcessCache {
                 libc::sysconf(libc::_SC_PAGESIZE),
             )
         };
+        let (file_cache_slots, status_cache_slots) =
+            cache_slots(getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX));
         Self {
             root,
             states: HashMap::new(),
@@ -174,26 +195,31 @@ impl ProcessCache {
             },
             boot_time,
             tick: 0,
-            // At most two cached descriptors per PID. Leave room for GTK,
-            // concurrent disk scans and temporary /proc reads.
-            file_cache_slots: (getrlimit(Resource::Nofile)
-                .current
-                .unwrap_or(u64::MAX)
-                .saturating_sub(64)
-                / 2)
-            .min(4096) as usize,
+            was_pie: false,
+            file_cache_slots,
+            status_cache_slots,
         }
     }
 
     pub fn refresh(&mut self) -> Vec<ProcessRow> {
-        let now = Instant::now();
-        let today = fmt::today_ymd();
-        self.refresh_at(now, today)
+        self.refresh_at(Instant::now(), fmt::today_ymd(), false)
     }
 
-    fn refresh_at(&mut self, now: Instant, today: i32) -> Vec<ProcessRow> {
+    pub(crate) fn refresh_pie(&mut self) -> Vec<ProcessRow> {
+        self.refresh_at(Instant::now(), fmt::today_ymd(), true)
+    }
+
+    fn refresh_at(&mut self, now: Instant, today: i32, pie_only: bool) -> Vec<ProcessRow> {
         self.tick = self.tick.wrapping_add(1);
-        let fetch_io = self.tick.is_multiple_of(IO_EVERY_N_TICKS);
+        // Preserve CPU history across tabs, but catch up on skipped details
+        // before the very first table update, including newly discovered PIDs.
+        let details = if pie_only {
+            Details::Pie
+        } else if self.was_pie || self.tick.is_multiple_of(IO_EVERY_N_TICKS) {
+            Details::TableWithIo
+        } else {
+            Details::Table
+        };
         let open_proc = |root: &Path| {
             open(
                 root,
@@ -209,6 +235,7 @@ impl ProcessCache {
         let Ok(dir) = directory else {
             return Vec::new();
         };
+        self.was_pie = pie_only;
         let mut rows = Vec::with_capacity(self.states.len());
         let mut dir_buf = [MaybeUninit::uninit(); 8192];
         let mut entries = RawDir::new(dir, &mut dir_buf);
@@ -218,7 +245,7 @@ impl ProcessCache {
                 continue;
             }
             if let Some(pid) = number::<i32>(entry)
-                && let Some(row) = self.read_process(pid, now, today, fetch_io)
+                && let Some(row) = self.read_process(pid, now, today, details)
             {
                 rows.push(row);
             }
@@ -232,9 +259,10 @@ impl ProcessCache {
         pid: i32,
         now: Instant,
         today: i32,
-        fetch_io: bool,
+        details: Details,
     ) -> Option<ProcessRow> {
         let keep_file = self.states.len() < self.file_cache_slots;
+        let keep_status = self.states.len() < self.status_cache_slots;
         let state = self
             .states
             .entry(pid)
@@ -268,6 +296,7 @@ impl ProcessCache {
                 started: fmt::started(create_time, today).as_str().into(),
                 started_day: today,
                 cpu: None,
+                status_file: None,
                 io_file: IoFile::default(),
                 io: None,
             });
@@ -284,8 +313,14 @@ impl ProcessCache {
         });
         identity.cpu = Some((stat.ticks, now));
 
-        if (new_identity || fetch_io)
-            && let Some(uid) = effective_uid(&state.status_path, &mut self.buf)
+        let fetch_io = details == Details::TableWithIo;
+        if (fetch_io || (new_identity && details != Details::Pie))
+            && let Some(uid) = effective_uid(
+                &state.status_path,
+                &mut identity.status_file,
+                &mut self.buf,
+                keep_status && self.file_cache_slots != 0,
+            )
         {
             identity.user = self
                 .users
@@ -337,12 +372,14 @@ impl ProcessCache {
             return;
         }
         self.file_cache_slots = 0;
+        self.status_cache_slots = 0;
         for state in self.states.values_mut() {
             state.stat_file = None;
-            if let Some(identity) = &mut state.identity
-                && matches!(identity.io_file, IoFile::Open(_))
-            {
-                identity.io_file = IoFile::Unopened;
+            if let Some(identity) = &mut state.identity {
+                identity.status_file = None;
+                if matches!(identity.io_file, IoFile::Open(_)) {
+                    identity.io_file = IoFile::Unopened;
+                }
             }
         }
     }
@@ -359,8 +396,25 @@ pub(crate) fn start_ticks_at(path: &Path) -> Option<i64> {
     Some(parse_stat(&buf[..n])?.0.start_ticks)
 }
 
-fn effective_uid(path: &Path, buf: &mut [u8]) -> Option<u32> {
-    let n = File::open(path).ok()?.read_at(buf, 0).ok()?;
+fn effective_uid(
+    path: &Path,
+    cached: &mut Option<File>,
+    buf: &mut [u8],
+    keep: bool,
+) -> Option<u32> {
+    // Cache the descriptor, never the credentials. A new identity starts
+    // with no descriptor, and a failed read retries via the current path.
+    let n = if let Some(n @ 1..) = cached.as_ref().and_then(|file| file.read_at(buf, 0).ok()) {
+        n
+    } else {
+        *cached = None;
+        let file = File::open(path).ok()?;
+        let n = file.read_at(buf, 0).ok()?;
+        if keep && n != 0 {
+            *cached = Some(file);
+        }
+        n
+    };
     let ids = buf[..n]
         .split(|&byte| byte == b'\n')
         .find_map(|line| line.strip_prefix(b"Uid:"))?;
@@ -379,19 +433,20 @@ fn parse_stat(bytes: &[u8]) -> Option<(StatSample, &[u8])> {
     let open = bytes.iter().position(|&b| b == b'(')?;
     let close = bytes.iter().rposition(|&b| b == b')')?;
     let comm = bytes.get(open + 1..close)?;
-    let mut fields = bytes
-        .get(close + 2..)?
-        .split(|b| b.is_ascii_whitespace())
-        .filter(|part| !part.is_empty());
-    let status = status_word(*fields.next()?.first()?);
+    // comm may contain arbitrary Unix bytes. Only the trailing fields
+    // are ASCII, so validate those once instead of once per number.
+    let mut fields = str::from_utf8(bytes.get(close + 2..)?)
+        .ok()?
+        .split_ascii_whitespace();
+    let status = status_word(*fields.next()?.as_bytes().first()?);
     // Indexes count the state as zero, immediately after the process name.
-    let ppid = number(fields.next()?)?;
-    let user_ticks: i64 = number(fields.nth(9)?)?;
-    let system_ticks: i64 = number(fields.next()?)?;
-    let nice = number(fields.nth(3)?)?;
-    let start_ticks = number(fields.nth(2)?)?;
-    let rss_pages = number::<i64>(fields.nth(1)?)?.max(0) as u64;
-    let cpu_id = number(fields.nth(14)?)?;
+    let ppid = fields.next()?.parse().ok()?;
+    let user_ticks: i64 = fields.nth(9)?.parse().ok()?;
+    let system_ticks: i64 = fields.next()?.parse().ok()?;
+    let nice = fields.nth(3)?.parse().ok()?;
+    let start_ticks = fields.nth(2)?.parse().ok()?;
+    let rss_pages = fields.nth(1)?.parse::<i64>().ok()?.max(0) as u64;
+    let cpu_id = fields.nth(14)?.parse().ok()?;
     Some((
         StatSample {
             ppid,
@@ -602,7 +657,7 @@ mod tests {
 
         fn scan(&mut self) -> Vec<ProcessRow> {
             self.clock += Duration::from_secs(1);
-            self.cache.refresh_at(self.clock, self.today)
+            self.cache.refresh_at(self.clock, self.today, false)
         }
 
         fn row(&mut self) -> ProcessRow {
@@ -610,6 +665,19 @@ mod tests {
             assert_eq!(rows.len(), 1);
             rows.pop().unwrap()
         }
+    }
+
+    #[test]
+    fn stat_accepts_non_utf8_names_and_rejects_truncated_counters() {
+        let f = Fixture::new();
+        f.stat("abc", 1000, 140);
+        let mut data = fs::read(f.pid_dir.join("stat")).unwrap();
+        let start = data.iter().position(|&c| c == b'(').unwrap() + 1;
+        data[start] = 0xff;
+        let (sample, name) = parse_stat(&data).unwrap();
+        assert_eq!(name, b"\xffbc");
+        assert_eq!(sample.ticks, 140);
+        assert!(parse_stat(&data[..start + 10]).is_none());
     }
 
     #[test]
@@ -648,6 +716,31 @@ mod tests {
         assert_eq!(&*updated.started, dt.format("%b %d").unwrap().as_str());
         f.stat("name_changed", 1000, 90);
         assert_eq!(f.row().cpu, 0.0);
+    }
+
+    #[test]
+    fn pie_skips_user_and_io_but_keeps_cpu_history_and_resumes_full_details() {
+        let mut f = Fixture::new();
+        f.stat("worker", 1000, 100);
+        f.io(100, 200);
+        fs::write(f.pid_dir.join("status"), "Uid: 0 424242 0 0\n").unwrap();
+        for _ in 0..3 {
+            f.clock += Duration::from_secs(1);
+            let rows = f.cache.refresh_at(f.clock, f.today, true);
+            assert_eq!((rows[0].mem, rows[0].read_total), (12 * 4096, -1));
+            assert!(f.cache.users.is_empty());
+        }
+        f.stat("worker", 1000, 125);
+        let row = f.row();
+        assert_eq!(row.user, lookup_user(424242));
+        assert_eq!((row.cpu, row.read_total, row.write_total), (25.0, 100, 200));
+        f.io(140, 280);
+        for _ in 0..3 {
+            f.clock += Duration::from_secs(1);
+            f.cache.refresh_at(f.clock, f.today, true);
+        }
+        let resumed = f.row();
+        assert_eq!((resumed.read_rate, resumed.write_rate), (10.0, 20.0));
     }
 
     #[test]
@@ -746,6 +839,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(f.row().user, lookup_user(424242));
+        let status = f.pid_dir.join("status");
+        fs::write(&status, "Uid: 0 424243 0 0").unwrap();
+        f.row();
+        assert_eq!(f.row().user, lookup_user(424243));
+        fs::remove_file(&status).unwrap();
+        fs::write(&status, "Uid: 0 424244 0 0").unwrap();
+        f.stat("replacement", 2000, 10);
+        assert_eq!(f.row().user, lookup_user(424244));
+    }
+
+    #[test]
+    fn status_cache_uses_only_the_remaining_descriptor_budget() {
+        assert_eq!(cache_slots(24), (0, 0));
+        assert_eq!(cache_slots(1024), (480, 0));
+        assert_eq!(cache_slots(64 + 8192 + 12), (4096, 12));
+        assert_eq!(cache_slots(u64::MAX), (4096, 4096));
     }
 
     #[test]

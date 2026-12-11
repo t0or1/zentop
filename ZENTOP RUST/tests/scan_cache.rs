@@ -22,7 +22,7 @@ fn reads_vala_cache_and_preserves_the_disk_schema() {
     assert_eq!(old.used_then, 4096);
     assert_eq!(old.scanned_at, 100);
 
-    let new = ScanEntry::new("folder", u64::MAX, true);
+    let new = ScanEntry::new("folder\n\"\\δ", u64::MAX, true);
     cache
         .put("/other", std::slice::from_ref(&new), 2.5, 8192)
         .unwrap();
@@ -32,7 +32,7 @@ fn reads_vala_cache_and_preserves_the_disk_schema() {
     assert!(raw["scans"]["/demo disk"].get("item_count").is_none());
     assert_eq!(
         raw["scans"]["/other"]["entries"],
-        json!([["folder", -1, true]])
+        json!([["folder\n\"\\δ", -1, true]])
     );
 
     let reopened = ScanCache::from_path(path);

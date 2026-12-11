@@ -15,6 +15,7 @@ enum Request {
         gpu_memory: bool,
         reply: oneshot::Sender<Vec<ProcessRow>>,
     },
+    Pie(oneshot::Sender<Vec<ProcessRow>>),
     Gpu(oneshot::Sender<Vec<GpuDeviceMemory>>),
 }
 
@@ -40,6 +41,13 @@ impl Worker {
                                     .sample_processes(&mut rows);
                             }
                             let _ = reply.send(rows);
+                        }
+                        Request::Pie(reply) => {
+                            if !reply.is_canceled() {
+                                let _ = reply.send(
+                                    cache.get_or_insert_with(ProcessCache::new).refresh_pie(),
+                                );
+                            }
                         }
                         Request::Gpu(reply) if !reply.is_canceled() => {
                             let devices = gpu
@@ -95,6 +103,10 @@ impl ProcessFeed {
             |reply| Request::Processes { gpu_memory, reply },
             move |rows| on_rows(rows),
         )
+    }
+
+    pub(crate) fn request_pie(&mut self, on_rows: impl FnOnce(Vec<ProcessRow>) + 'static) -> bool {
+        self.dispatch(Request::Pie, on_rows)
     }
 
     pub(crate) fn request_gpu(
@@ -164,5 +176,44 @@ impl ProcessFeed {
 impl Drop for ProcessFeed {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pending_pie_scan_can_hand_off_to_a_full_table_scan() {
+        let context = MainContext::new();
+        context
+            .with_thread_default(|| {
+                let delivered = Rc::new(Cell::new(false));
+                let complete = delivered.clone();
+                let feed = Rc::new(RefCell::new(ProcessFeed::new(move |rows| {
+                    let own = rows
+                        .iter()
+                        .find(|row| row.pid == std::process::id() as i32)
+                        .unwrap();
+                    assert_ne!(&*own.user, "-");
+                    complete.set(true);
+                })));
+                let next = Rc::downgrade(&feed);
+                assert!(feed.borrow_mut().request_pie(move |rows| {
+                    assert!(!rows.is_empty());
+                    assert!(next.upgrade().unwrap().borrow_mut().request());
+                }));
+                assert!(!feed.borrow_mut().request());
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !delivered.get() {
+                    assert!(Instant::now() < deadline);
+                    if !context.iteration(false) {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            })
+            .unwrap();
     }
 }

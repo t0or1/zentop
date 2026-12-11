@@ -3,7 +3,8 @@ use crate::{
     filesystems_data::{Partition, ScanEntry},
 };
 use gtk::glib::{DateTime, user_cache_dir};
-use serde_json::{Map, Value, json};
+use serde_core::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -57,21 +58,21 @@ impl ScanCache {
         let Ok(bytes) = fs::read(&cache.path) else {
             return cache;
         };
-        let Ok(root) = serde_json::from_slice::<Value>(&bytes) else {
+        let Ok(mut root) = serde_json::from_slice::<Value>(&bytes) else {
             return cache;
         };
         cache.last = root["last"]
             .as_str()
             .map(PathBuf::from)
             .or_else(|| decode_raw_path(&root["last_bytes"]));
-        if let Some(scans) = root["scans"].as_object() {
+        if let Some(scans) = root.get_mut("scans").and_then(Value::as_object_mut) {
             for (mount, scan) in scans {
                 if let Some(scan) = decode_scan(scan) {
                     cache.insert_scan(mount.into(), scan);
                 }
             }
         }
-        if let Some(scans) = root["raw_scans"].as_array() {
+        if let Some(scans) = root.get_mut("raw_scans").and_then(Value::as_array_mut) {
             for scan in scans {
                 if let Some(mount) = decode_raw_path(&scan["mount_bytes"])
                     && let Some(scan) = decode_scan(scan)
@@ -186,44 +187,42 @@ impl ScanCache {
     }
 
     fn save(&self) -> io::Result<()> {
-        let mut scans = Map::new();
+        let mut scans = BTreeMap::new();
         let mut raw_scans = Vec::new();
         for (mountpoint, scan) in &self.scans {
-            let entries: Vec<_> = scan.entries.iter().map(encode_entry).collect();
-            let mut value = json!({
-                "scanned_at": scan.scanned_at,
-                "seconds": scan.seconds,
-                "used": scan.used_then as i64,
-                "entries": entries,
-            });
-            if let Some(item_count) = scan.item_count {
-                value["item_count"] = json!(item_count);
-            }
-            if let Some((device, fstype)) = &scan.filesystem {
-                value["device_bytes"] = json!(device.as_os_str().as_bytes());
-                value["fstype"] = json!(fstype);
-            }
+            // Keep non-UTF-8 paths separate from the legacy string keys.
             if let Some(mount) = mountpoint.to_str() {
-                scans.insert(mount.to_owned(), value);
+                scans.insert(
+                    mount,
+                    StoredScan {
+                        scan,
+                        mount_bytes: None,
+                    },
+                );
             } else {
-                value["mount_bytes"] = json!(mountpoint.as_os_str().as_bytes());
-                raw_scans.push(value);
+                raw_scans.push(StoredScan {
+                    scan,
+                    mount_bytes: Some(mountpoint.as_os_str().as_bytes()),
+                });
             }
         }
-        let mut root = json!({"version": 1, "scans": scans});
-        // UTF-8 records retain the Vala format. Separate fields preserve
-        // raw Unix names without colliding with legitimate UTF-8 paths.
-        if !raw_scans.is_empty() {
-            root["raw_scans"] = json!(raw_scans);
-        }
-        if let Some(last) = &self.last {
-            if let Some(last) = last.to_str() {
-                root["last"] = Value::from(last);
-            } else {
-                root["last_bytes"] = json!(last.as_os_str().as_bytes());
+        atomic_json::write(&self.path, 0o700, 64 * 1024, |file| {
+            let mut serializer = serde_json::Serializer::new(file);
+            let mut root = serializer.serialize_map(None)?;
+            root.serialize_entry("version", &1)?;
+            root.serialize_entry("scans", &scans)?;
+            if !raw_scans.is_empty() {
+                root.serialize_entry("raw_scans", &raw_scans)?;
             }
-        }
-        atomic_json::write(&self.path, 0o700, |file| serde_json::to_writer(file, &root))
+            if let Some(last) = &self.last {
+                if let Some(last) = last.to_str() {
+                    root.serialize_entry("last", last)?;
+                } else {
+                    root.serialize_entry("last_bytes", last.as_os_str().as_bytes())?;
+                }
+            }
+            root.end()
+        })
     }
 
     pub fn age(then: i64) -> String {
@@ -240,10 +239,11 @@ fn decode_raw_path(value: &Value) -> Option<PathBuf> {
     (!bytes.is_empty() && !bytes.contains(&0)).then(|| OsString::from_vec(bytes).into())
 }
 
-fn decode_scan(scan: &Value) -> Option<CachedScan> {
-    let entries: Vec<_> = scan["entries"]
-        .as_array()?
-        .iter()
+fn decode_scan(scan: &mut Value) -> Option<CachedScan> {
+    let entries: Vec<_> = scan
+        .get_mut("entries")?
+        .as_array_mut()?
+        .iter_mut()
         .filter_map(decode_entry)
         .collect();
     let item_count = scan["item_count"]
@@ -262,13 +262,13 @@ fn decode_scan(scan: &Value) -> Option<CachedScan> {
     })
 }
 
-fn decode_entry(value: &Value) -> Option<ScanEntry> {
-    let entry = value.as_array()?;
-    let [name, size, is_dir, ..] = entry.as_slice() else {
+fn decode_entry(value: &mut Value) -> Option<ScanEntry> {
+    let entry = value.as_array_mut()?;
+    let [Value::String(name), size, is_dir, ..] = entry.as_mut_slice() else {
         return None;
     };
     Some(ScanEntry::new(
-        name.as_str()?,
+        std::mem::take(name),
         byte_count(size)?,
         is_dir.as_bool()?,
     ))
@@ -279,8 +279,45 @@ fn byte_count(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_i64().map(|n| n as u64))
 }
 
-fn encode_entry(entry: &ScanEntry) -> Value {
-    json!([entry.name, entry.size as i64, entry.is_dir])
+struct StoredScan<'a> {
+    scan: &'a CachedScan,
+    mount_bytes: Option<&'a [u8]>,
+}
+
+impl Serialize for StoredScan<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let scan = self.scan;
+        let mut fields = serializer.serialize_map(None)?;
+        fields.serialize_entry("scanned_at", &scan.scanned_at)?;
+        fields.serialize_entry("seconds", &scan.seconds)?;
+        fields.serialize_entry("used", &(scan.used_then as i64))?;
+        fields.serialize_entry("entries", &StoredEntries(&scan.entries))?;
+        if let Some(count) = scan.item_count {
+            fields.serialize_entry("item_count", &count)?;
+        }
+        if let Some((device, fstype)) = &scan.filesystem {
+            fields.serialize_entry("device_bytes", device.as_os_str().as_bytes())?;
+            fields.serialize_entry("fstype", fstype)?;
+        }
+        if let Some(bytes) = self.mount_bytes {
+            fields.serialize_entry("mount_bytes", bytes)?;
+        }
+        fields.end()
+    }
+}
+
+// Stream borrowed tuples directly into the atomic writer, without building
+// a second JSON tree for up to 32 disks of 2000 entries each.
+struct StoredEntries<'a>(&'a [ScanEntry]);
+
+impl Serialize for StoredEntries<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.0
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.size as i64, entry.is_dir)),
+        )
+    }
 }
 
 fn unix_now() -> i64 {

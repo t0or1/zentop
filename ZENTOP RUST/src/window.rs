@@ -325,7 +325,7 @@ impl WindowState {
         }
     }
 
-    fn tick(&self) {
+    fn tick(self: &Rc<Self>) {
         let ticks = self.ticks.get().wrapping_add(1);
         self.ticks.set(ticks);
         let sampled = self
@@ -339,7 +339,7 @@ impl WindowState {
     }
 
     /// Refresh the visible page and report whether it sampled CPU and memory.
-    fn refresh_now(&self) -> bool {
+    fn refresh_now(self: &Rc<Self>) -> bool {
         match self.active.get() {
             Page::Resources => return self.resources.get().is_some_and(ResourcesTab::refresh),
             Page::Processes | Page::Pie => self.request_processes(),
@@ -353,7 +353,7 @@ impl WindowState {
         false
     }
 
-    fn request_processes(&self) {
+    fn request_processes(self: &Rc<Self>) {
         match self.active.get() {
             Page::Processes if !self.processes.paused() => {
                 self.feed
@@ -361,7 +361,17 @@ impl WindowState {
                     .request_processes(self.processes.gpu_memory_enabled());
             }
             Page::Pie => {
-                self.feed.borrow_mut().request();
+                let target = Rc::downgrade(self);
+                self.feed.borrow_mut().request_pie(move |rows| {
+                    if let Some(state) = target.upgrade() {
+                        // A pending pie result has no fresh user or I/O data.
+                        match state.active.get() {
+                            Page::Pie => state.on_rows(rows),
+                            Page::Processes if !state.minimised.get() => state.request_processes(),
+                            _ => {}
+                        }
+                    }
+                });
             }
             _ => {}
         }
@@ -456,7 +466,7 @@ impl WindowState {
         }
     }
 
-    fn on_style_updated(&self) {
+    fn on_style_updated(self: &Rc<Self>) {
         if self.closed.get() {
             return;
         }

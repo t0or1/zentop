@@ -38,11 +38,32 @@ fn graphs_render_recent_samples_and_run_transitions_only_while_mapped() {
     recent.set_scale_text(|value| format!("{value:.1}"));
     history.set_float_bottom(true);
     recent.set_float_bottom(true);
-    assert_eq!(
-        capture(history.widget(), 240, 120),
-        capture(recent.widget(), 240, 120)
-    );
+    let window = offscreen(history.widget(), 240, 120);
+    let pixels = || draw(history.widget(), 240, 120);
+    assert_eq!(pixels(), capture(recent.widget(), 240, 120));
     assert!(labels.borrow().ends_with(&[69.0, 0.0]));
+    let displayed = labels.borrow().len();
+    pixels();
+    assert_eq!(labels.borrow().len(), displayed);
+    history.set_float_bottom(false);
+    history.set_min_top(120.0);
+    pixels();
+    assert_eq!(labels.borrow().last(), Some(&120.0));
+    labels.borrow_mut().clear();
+    history.set_scale_text({
+        let labels = labels.clone();
+        move |value| {
+            labels.borrow_mut().push(value);
+            format!("changed {value}")
+        }
+    });
+    pixels();
+    assert_eq!(&*labels.borrow(), &[120.0]);
+    history.push(&[200.0]);
+    pixels();
+    assert_eq!(labels.borrow().last(), Some(&250.0));
+    // SAFETY: history is not drawn after its offscreen window is destroyed.
+    unsafe { window.destroy() };
 
     theme.borrow_mut().upgraded = true;
     let pie = PieGraph::new(theme.clone());

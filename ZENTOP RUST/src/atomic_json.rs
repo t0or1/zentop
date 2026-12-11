@@ -9,6 +9,7 @@ use tempfile::NamedTempFile;
 pub(crate) fn write(
     path: &Path,
     directory_mode: u32,
+    buffer_size: usize,
     encode: impl FnOnce(&mut BufWriter<&mut File>) -> serde_json::Result<()>,
 ) -> io::Result<()> {
     let parent = path
@@ -21,7 +22,7 @@ pub(crate) fn write(
         .create(parent)?;
     let mut temp = NamedTempFile::new_in(parent)?;
     {
-        let mut writer = BufWriter::new(temp.as_file_mut());
+        let mut writer = BufWriter::with_capacity(buffer_size, temp.as_file_mut());
         encode(&mut writer)?;
         writer.flush()?;
     }

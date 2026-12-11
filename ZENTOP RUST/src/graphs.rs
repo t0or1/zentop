@@ -129,7 +129,8 @@ struct HistoryState {
     fill: bool,
     float_bottom: bool,
     scale_text: Option<ScaleText>,
-    scale_labels: [Option<(pango::Layout, String)>; 2],
+    scale_labels: [Option<(pango::Layout, f64, String)>; 2],
+    limits: Option<(f64, f64)>,
     slide: Motion,
     shown: (f64, f64),
     from: (f64, f64),
@@ -163,6 +164,7 @@ impl HistoryGraph {
             float_bottom: false,
             scale_text: None,
             scale_labels: [None, None],
+            limits: None,
             slide: Motion::new(&widget, 300_000),
             shown: (f64::NAN, f64::NAN),
             from: (f64::NAN, f64::NAN),
@@ -201,7 +203,9 @@ impl HistoryGraph {
     }
 
     pub fn set_scale_text(&self, format: impl Fn(f64) -> String + 'static) {
-        self.state.borrow_mut().scale_text = Some(Box::new(format));
+        let mut state = self.state.borrow_mut();
+        state.scale_text = Some(Box::new(format));
+        state.scale_labels = [None, None];
     }
 
     pub fn push(&self, values: &[f64]) {
@@ -210,6 +214,7 @@ impl HistoryGraph {
         for (series, value) in state.data.iter_mut().zip(values) {
             series[head] = *value;
         }
+        state.limits = None;
         state.head = (head + 1) % HISTORY_LEN;
         state.count = (state.count + 1).min(HISTORY_LEN);
         if self.theme.borrow().upgraded {
@@ -227,21 +232,25 @@ impl HistoryState {
         self.data[series][(self.head + HISTORY_LEN - self.count + index) % HISTORY_LEN]
     }
 
-    fn range(&self) -> Option<(f64, f64)> {
+    fn range(&mut self) -> Option<(f64, f64)> {
         if !self.auto_scale {
             return Some((self.y_max, 0.0));
         }
-        let mut high = f64::NEG_INFINITY;
-        let mut low = f64::INFINITY;
-        for series in 0..self.roles.len() {
-            for index in 0..self.count {
-                let value = self.at(series, index);
-                if !value.is_nan() {
-                    high = high.max(value);
-                    low = low.min(value);
+        // Frames of the same animation share the extrema. The occupied
+        // prefix is contiguous until the ring fills, then all slots are live.
+        let (high, low) = *self.limits.get_or_insert_with(|| {
+            let mut high = f64::NEG_INFINITY;
+            let mut low = f64::INFINITY;
+            for series in &self.data {
+                for &value in &series[..self.count] {
+                    if !value.is_nan() {
+                        high = high.max(value);
+                        low = low.min(value);
+                    }
                 }
             }
-        }
+            (high, low)
+        });
         if high == f64::NEG_INFINITY {
             return None;
         }
@@ -267,18 +276,21 @@ impl HistoryState {
         let labels = [(range.0, 4), (range.1, widget.allocated_height() - 16)];
         let count = if self.float_bottom { 2 } else { 1 };
         for ((value, y), label) in labels.into_iter().zip(&mut self.scale_labels).take(count) {
-            let (layout, shown) = label.get_or_insert_with(|| {
+            let (layout, last_value, shown) = label.get_or_insert_with(|| {
                 let layout = widget.create_pango_layout(Some(""));
                 let attrs = pango::AttrList::new();
                 attrs.insert(pango::AttrFontFeatures::new("tnum 1"));
                 attrs.insert(pango::AttrSize::new_size_absolute(10 * pango::SCALE));
                 layout.set_attributes(Some(&attrs));
-                (layout, String::new())
+                (layout, f64::NAN, String::new())
             });
-            let text = format(value);
-            if *shown != text {
-                layout.set_text(&text);
-                *shown = text;
+            if last_value.to_bits() != value.to_bits() {
+                let text = format(value);
+                if *shown != text {
+                    layout.set_text(&text);
+                    *shown = text;
+                }
+                *last_value = value;
             }
             cr.move_to(6.0, f64::from(y));
             pangocairo::functions::show_layout(cr, layout);

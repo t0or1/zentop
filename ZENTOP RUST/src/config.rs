@@ -55,12 +55,18 @@ impl ProcessConfig {
         Self { path, preferences }
     }
 
+    pub(crate) fn style(&self, name: &str) -> (bool, Option<&str>) {
+        self.preferences.get(name).map_or((false, None), |entry| {
+            (entry.pinned, entry.highlight.as_deref())
+        })
+    }
+
     pub fn is_pinned(&self, name: &str) -> bool {
-        self.preferences.get(name).is_some_and(|entry| entry.pinned)
+        self.style(name).0
     }
 
     pub fn highlight_color(&self, name: &str) -> Option<&str> {
-        self.preferences.get(name)?.highlight.as_deref()
+        self.style(name).1
     }
 
     pub fn toggle_pin(&mut self, name: &str) {
@@ -189,7 +195,7 @@ fn save_json(path: Option<&Path>, values: &Map<String, Value>) {
         eprintln!("Could not save settings: home directory unavailable");
         return;
     };
-    if let Err(error) = atomic_json::write(path, 0o755, |file| {
+    if let Err(error) = atomic_json::write(path, 0o755, 8 * 1024, |file| {
         serde_json::to_writer_pretty(file, values)
     }) {
         eprintln!("Could not save {}: {error}", path.display());

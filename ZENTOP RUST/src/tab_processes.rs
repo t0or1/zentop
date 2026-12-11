@@ -128,12 +128,19 @@ pub struct ProcessesTab {
 struct TreeEntry<'a> {
     parent: Option<i32>,
     position: i32,
+    previous: Option<i32>,
     row: &'a ProcessRow,
+}
+
+struct FlatSlot {
+    row: ProcessRow,
+    iter: gtk::TreeIter,
 }
 
 struct TreeSlot {
     parent: Option<i32>,
     position: i32,
+    previous: Option<i32>,
     row: ProcessRow,
     iter: gtk::TreeIter,
 }
@@ -151,7 +158,7 @@ struct Inner {
     tree_store: gtk::TreeStore,
     filter: RefCell<gtk::TreeModelFilter>,
     current: RefCell<HashMap<i32, ProcessRow>>,
-    slots: RefCell<Vec<Option<ProcessRow>>>,
+    slots: RefCell<Vec<FlatSlot>>,
     tree_slots: RefCell<HashMap<i32, TreeSlot>>,
     expanded: RefCell<HashSet<i32>>,
     selected: Cell<Option<(i32, i64)>>,
@@ -585,64 +592,72 @@ impl Inner {
     }
 
     fn render_snapshot(self: &Rc<Self>) {
+        let mut count = 0;
         {
             let config = self.ctx.process_config.borrow();
             let mut current = self.current.borrow_mut();
             for row in current.values_mut().filter(|row| self.includes(row)) {
-                row.pinned = config.is_pinned(&row.name);
-                let highlight = config.highlight_color(&row.name);
+                count += 1;
+                let (pinned, highlight) = config.style(&row.name);
+                row.pinned = pinned;
                 if row.highlight_color.as_deref() != highlight {
                     row.highlight_color = highlight.map(str::to_owned);
                 }
             }
         }
         let rows = self.current.borrow();
-        let count = if matches!(self.filter_mode.get(), FilterMode::All) {
-            rows.len()
-        } else {
-            rows.values().filter(|row| self.includes(row)).count()
-        };
         if self.last_count.replace(Some(count)) != Some(count) {
             self.count.set_label(&format!("{count} processes"));
         }
         self.rebuilding.set(true);
         if self.tree_mode.get() {
-            self.apply_tree(&rows);
+            self.apply_tree(&rows, count);
         } else {
-            self.apply_flat(&rows);
+            self.apply_flat(&rows, count);
         }
         self.rebuilding.set(false);
     }
 
-    fn apply_flat(self: &Rc<Self>, rows: &HashMap<i32, ProcessRow>) {
-        let order = self
-            .sort
-            .get()
-            .ordered(rows.values().filter(|row| self.includes(row)));
+    fn apply_flat(self: &Rc<Self>, rows: &HashMap<i32, ProcessRow>, count: usize) {
         let mut slots = self.slots.borrow_mut();
-        while slots.len() < order.len() {
-            self.flat_store.append();
-            slots.push(None);
-        }
-        if slots.len() > order.len() {
-            if let Some(iter) = self.flat_store.iter_nth_child(None, order.len() as i32) {
-                while self.flat_store.remove(&iter) {}
+        // Start from the last display order when membership is unchanged.
+        // Rust's sort handles an already ordered slice in linear time.
+        let mut order = Vec::with_capacity(count);
+        if slots.len() == count {
+            for slot in slots.iter() {
+                let Some(row) = rows.get(&slot.row.pid).filter(|row| self.includes(row)) else {
+                    break;
+                };
+                order.push(row);
             }
-            slots.truncate(order.len());
+        }
+        if order.len() != count {
+            order.clear();
+            order.extend(rows.values().filter(|row| self.includes(row)));
+        }
+        self.sort.get().sort(&mut order);
+        // ListStore keeps each iterator valid until its own row is removed.
+        let keep = order.len().min(slots.len());
+        for slot in slots.drain(keep..).rev() {
+            self.flat_store.remove(&slot.iter);
         }
         let mut selected_path = None;
-        if let Some(iter) = self.flat_store.iter_first() {
-            for (i, (row, slot)) in order.into_iter().zip(slots.iter_mut()).enumerate() {
-                if slot.as_ref().is_none_or(|old| {
-                    old.pid != row.pid || !same_display(old, row, self.ctx.total_mem)
-                }) {
-                    Store::List(&self.flat_store).write(&iter, values_for(&self.ctx, row));
-                    *slot = Some(row.clone());
+        for (i, row) in order.into_iter().enumerate() {
+            if let Some(slot) = slots.get_mut(i) {
+                if slot.row.pid != row.pid || !same_display(&slot.row, row, self.ctx.total_mem) {
+                    Store::List(&self.flat_store).write(&slot.iter, values_for(&self.ctx, row));
+                    slot.row = row.clone();
                 }
-                if self.selected.get() == Some(process_identity(row)) {
-                    selected_path = Some(gtk::TreePath::from_indicesv(&[i as i32]));
-                }
-                self.flat_store.iter_next(&iter);
+            } else {
+                let iter = self.flat_store.append();
+                Store::List(&self.flat_store).write(&iter, values_for(&self.ctx, row));
+                slots.push(FlatSlot {
+                    row: row.clone(),
+                    iter,
+                });
+            }
+            if self.selected.get() == Some(process_identity(row)) {
+                selected_path = Some(gtk::TreePath::from_indicesv(&[i as i32]));
             }
         }
         self.follow_selection(selected_path.as_ref());
@@ -689,75 +704,67 @@ impl Inner {
         }
     }
 
-    fn apply_tree(&self, rows: &HashMap<i32, ProcessRow>) {
+    fn tree_parent(&self, row: &ProcessRow, rows: &HashMap<i32, ProcessRow>) -> Option<i32> {
+        (row.ppid != row.pid
+            && rows
+                .get(&row.ppid)
+                .is_some_and(|parent| self.includes(parent)))
+        .then_some(row.ppid)
+    }
+
+    fn apply_tree(&self, rows: &HashMap<i32, ProcessRow>, count: usize) {
+        let mut slots = self.tree_slots.borrow_mut();
+        let sort = self.sort.get();
+        if slots.len() == count && self.update_tree(rows, &mut slots) {
+            let path = self.selected.get().and_then(|(pid, start)| {
+                let slot = slots
+                    .get(&pid)
+                    .filter(|slot| slot.row.start_ticks == start)?;
+                self.tree_store.path(&slot.iter)
+            });
+            self.follow_selection(path.as_ref());
+            return;
+        }
         let mut children: HashMap<i32, Vec<&ProcessRow>> = HashMap::new();
         let mut roots = Vec::new();
         for row in rows.values().filter(|row| self.includes(row)) {
-            if row.ppid != row.pid
-                && rows
-                    .get(&row.ppid)
-                    .is_some_and(|parent| self.includes(parent))
-            {
-                children.entry(row.ppid).or_default().push(row);
+            if let Some(parent) = self.tree_parent(row, rows) {
+                children.entry(parent).or_default().push(row);
             } else {
                 roots.push(row);
             }
         }
-        let mut order = Vec::with_capacity(rows.len());
-        self.sort
-            .get()
-            .append_tree_order(None, roots, &mut children, &mut order);
+        let mut order = Vec::with_capacity(count);
+        sort.append_tree_order(None, roots, &mut children, &mut order);
 
-        let mut slots = self.tree_slots.borrow_mut();
-        let rebuild = slots.len() != order.len()
-            || order.iter().any(|entry| {
-                slots.get(&entry.row.pid).is_none_or(|slot| {
-                    slot.parent != entry.parent || slot.row.start_ticks != entry.row.start_ticks
-                })
-            });
-        if rebuild {
-            slots.clear();
-            self.tree_store.clear();
-        } else {
-            self.reorder_tree(&order, &slots);
-        }
-
-        // TreeStore iterators survive edits and sibling reordering. Reuse
-        // them while the tree has the same processes and parent links.
+        slots.clear();
+        self.tree_store.clear();
         let selected = self.selected.get();
         let mut selected_path = None;
         let mut reopen = Vec::new();
         let expanded = self.expanded.borrow();
         for (index, entry) in order.iter().enumerate() {
             let row = entry.row;
-            if rebuild {
-                let parent = entry.parent.map(|pid| &slots[&pid].iter);
-                let iter = self.tree_store.append(parent);
-                Store::Tree(&self.tree_store).write(&iter, values_for(&self.ctx, row));
-                if expanded.contains(&row.pid)
-                    && order
-                        .get(index + 1)
-                        .is_some_and(|child| child.parent == Some(row.pid))
-                {
-                    reopen.push(self.tree_store.path(&iter).expect("new tree row"));
-                }
-                slots.insert(
-                    row.pid,
-                    TreeSlot {
-                        parent: entry.parent,
-                        position: entry.position,
-                        row: row.clone(),
-                        iter,
-                    },
-                );
-            } else {
-                let slot = slots.get_mut(&row.pid).expect("tree topology matched");
-                slot.position = entry.position;
-                if !same_display(&slot.row, row, self.ctx.total_mem) {
-                    Store::Tree(&self.tree_store).write(&slot.iter, values_for(&self.ctx, row));
-                    slot.row = row.clone();
-                }
+            let parent = entry.parent.map(|pid| &slots[&pid].iter);
+            let iter = self.tree_store.append(parent);
+            Store::Tree(&self.tree_store).write(&iter, values_for(&self.ctx, row));
+            if expanded.contains(&row.pid)
+                && order
+                    .get(index + 1)
+                    .is_some_and(|child| child.parent == Some(row.pid))
+            {
+                reopen.push(self.tree_store.path(&iter).expect("new tree row"));
             }
+            slots.insert(
+                row.pid,
+                TreeSlot {
+                    parent: entry.parent,
+                    position: entry.position,
+                    previous: entry.previous,
+                    row: row.clone(),
+                    iter,
+                },
+            );
             if selected == Some(process_identity(row)) {
                 selected_path = self.tree_store.path(&slots[&row.pid].iter);
             }
@@ -770,22 +777,53 @@ impl Inner {
         self.follow_selection(selected_path.as_ref());
     }
 
-    fn reorder_tree(&self, order: &[TreeEntry<'_>], slots: &HashMap<i32, TreeSlot>) {
-        let mut permutations: HashMap<Option<i32>, Vec<i32>> = HashMap::new();
-        for entry in order {
-            if slots[&entry.row.pid].position != entry.position {
-                permutations.entry(entry.parent).or_default();
+    // TreeStore iterators survive sibling reordering. If the processes and
+    // parent links are unchanged, only sort groups with an inverted pair.
+    fn update_tree(
+        &self,
+        rows: &HashMap<i32, ProcessRow>,
+        slots: &mut HashMap<i32, TreeSlot>,
+    ) -> bool {
+        let sort = self.sort.get();
+        let mut changed: HashMap<Option<i32>, Vec<&ProcessRow>> = HashMap::new();
+        for slot in slots.values() {
+            let Some(row) = rows.get(&slot.row.pid) else {
+                return false;
+            };
+            if !self.includes(row)
+                || row.start_ticks != slot.row.start_ticks
+                || (row.ppid != slot.row.ppid && self.tree_parent(row, rows) != slot.parent)
+            {
+                return false;
+            }
+            if let Some(prev) = slot.previous
+                && let Some(prev) = rows.get(&prev)
+                && sort.order(prev, row).is_gt()
+            {
+                changed.entry(slot.parent).or_default();
             }
         }
-        if permutations.is_empty() {
-            return;
-        }
-        for entry in order {
-            if let Some(siblings) = permutations.get_mut(&entry.parent) {
-                siblings.push(slots[&entry.row.pid].position);
+        for slot in slots.values_mut() {
+            let row = &rows[&slot.row.pid];
+            if let Some(group) = changed.get_mut(&slot.parent) {
+                group.push(row);
+            }
+            if !same_display(&slot.row, row, self.ctx.total_mem) {
+                Store::Tree(&self.tree_store).write(&slot.iter, values_for(&self.ctx, row));
+                slot.row = row.clone();
             }
         }
-        for (parent, mut siblings) in permutations {
+        for (parent, mut group) in changed {
+            sort.sort(&mut group);
+            let mut siblings = Vec::with_capacity(group.len());
+            let mut previous = None;
+            for row in group {
+                let slot = slots.get_mut(&row.pid).expect("existing sibling");
+                siblings.push(slot.position);
+                slot.position = siblings.len() as i32 - 1;
+                slot.previous = previous;
+                previous = Some(row.pid);
+            }
             let parent = parent.map(|pid| &slots[&pid].iter);
             // SAFETY: a matching topology gives one old position for each
             // sibling. The GTK API also accepts NULL for the root siblings.
@@ -798,6 +836,7 @@ impl Inner {
                 );
             }
         }
+        true
     }
 
     fn open_menu(&self, view: &gtk::TreeView, event: &gdk::EventButton) {
@@ -840,32 +879,31 @@ impl Sort {
         order: &mut Vec<TreeEntry<'a>>,
     ) {
         self.sort(&mut siblings);
+        let mut previous = None;
         for (position, row) in siblings.into_iter().enumerate() {
             order.push(TreeEntry {
                 parent,
                 position: position as i32,
+                previous,
                 row,
             });
+            previous = Some(row.pid);
             if let Some(children_of_row) = children.remove(&row.pid) {
                 self.append_tree_order(Some(row.pid), children_of_row, children, order);
             }
         }
     }
 
-    fn ordered<'a>(self, rows: impl Iterator<Item = &'a ProcessRow>) -> Vec<&'a ProcessRow> {
-        let mut rows: Vec<_> = rows.collect();
-        self.sort(&mut rows);
-        rows
+    fn sort(self, rows: &mut [&ProcessRow]) {
+        rows.sort_unstable_by(|a, b| self.order(a, b));
     }
 
-    fn sort(self, rows: &mut [&ProcessRow]) {
-        rows.sort_unstable_by(|a, b| {
-            b.pinned.cmp(&a.pinned).then_with(|| {
-                let order = self.compare(a, b);
-                let order = if self.reverse { order.reverse() } else { order };
-                order.then_with(|| a.pid.cmp(&b.pid))
-            })
-        });
+    fn order(self, a: &ProcessRow, b: &ProcessRow) -> Ordering {
+        b.pinned.cmp(&a.pinned).then_with(|| {
+            let order = self.compare(a, b);
+            let order = if self.reverse { order.reverse() } else { order };
+            order.then_with(|| a.pid.cmp(&b.pid))
+        })
     }
 
     fn compare(self, a: &ProcessRow, b: &ProcessRow) -> Ordering {

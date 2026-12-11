@@ -85,6 +85,17 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
         .unwrap()
         .model()
         .unwrap();
+    assert!(flat.flags().contains(gtk::TreeModelFlags::ITERS_PERSIST));
+    for size in [2, 0, 4, 1, 5] {
+        let mut sample = rows(19.9);
+        sample.truncate(size);
+        let mut expected: Vec<_> = sample.iter().map(|row| row.pid).collect();
+        expected.sort_unstable();
+        tab.apply(sample);
+        let mut actual = pids(&view);
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
     let writes = Rc::new(Cell::new(0));
     flat.connect_row_changed({
         let writes = writes.clone();

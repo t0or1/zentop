@@ -236,6 +236,16 @@ fn partition_table(root: &gtk::Box, ctx: &AppContext) -> (gtk::ListStore, gtk::T
     (store, view)
 }
 
+fn same_row(old: &Partition, part: &Partition) -> bool {
+    old.device.as_os_str() == part.device.as_os_str()
+        && old.mountpoint.as_os_str() == part.mountpoint.as_os_str()
+        && old.fstype == part.fstype
+        && old.percent as i32 == part.percent as i32
+        && fmt::same_bytes(old.total as i64, part.total as i64)
+        && fmt::same_bytes(old.used as i64, part.used as i64)
+        && fmt::same_bytes(old.free as i64, part.free as i64)
+}
+
 impl Inner {
     fn refresh(&self) {
         let selected_before = self.selected_partition();
@@ -245,17 +255,22 @@ impl Inner {
             .iter()
             .map(|part| &part.mountpoint)
             .eq(partitions.iter().map(|part| &part.mountpoint));
-        let changed_mounts = partitions.iter().filter(|part| {
-            previous
+        if !same
+            || previous
                 .iter()
-                .any(|old| old.mountpoint == part.mountpoint && !old.same_mount(part))
-        });
-        let mut cache = self.cache.borrow_mut();
-        for part in changed_mounts {
-            cache.forget(&part.mountpoint);
+                .zip(&partitions)
+                .any(|(old, part)| !old.same_mount(part))
+        {
+            let mut cache = self.cache.borrow_mut();
+            for part in &partitions {
+                if previous
+                    .iter()
+                    .any(|old| old.mountpoint == part.mountpoint && !old.same_mount(part))
+                {
+                    cache.forget(&part.mountpoint);
+                }
+            }
         }
-        drop(cache);
-        drop(previous);
 
         if let Some(scan) = self.active_scan.borrow_mut().as_mut()
             && !partitions
@@ -273,12 +288,15 @@ impl Inner {
                 self.store.append();
             }
         }
-        if let Some(iter) = self.store.iter_first() {
-            for part in &partitions {
-                self.write_row(&iter, part, !same);
-                self.store.iter_next(&iter);
+        for (index, part) in partitions.iter().enumerate() {
+            if same && same_row(&previous[index], part) {
+                continue;
+            }
+            if let Some(iter) = self.store.iter_nth_child(None, index as i32) {
+                self.write_row(&iter, part);
             }
         }
+        drop(previous);
         let has_partitions = !partitions.is_empty();
         self.partitions.replace(partitions);
         if !same {
@@ -303,34 +321,13 @@ impl Inner {
         }
     }
 
-    fn write_row(&self, iter: &gtk::TreeIter, part: &Partition, force: bool) {
+    fn write_row(&self, iter: &gtk::TreeIter, part: &Partition) {
         let device = part.device.to_string_lossy();
         let mountpoint = part.mountpoint.to_string_lossy();
         let total = fmt::bytes(part.total as i64);
         let used = fmt::bytes(part.used as i64);
         let free = fmt::bytes(part.free as i64);
         let percent = part.percent as i32;
-        let text = [
-            device.as_ref(),
-            mountpoint.as_ref(),
-            part.fstype.as_str(),
-            &total,
-            &used,
-            &free,
-        ];
-        if !force
-            && text.iter().enumerate().all(|(column, &expected)| {
-                self.store
-                    .value(iter, column as i32)
-                    .get::<Option<&str>>()
-                    .ok()
-                    .flatten()
-                    == Some(expected)
-            })
-            && self.store.value(iter, 6).get::<i32>().ok() == Some(percent)
-        {
-            return;
-        }
         self.store.set(
             iter,
             &[
@@ -472,8 +469,12 @@ impl Inner {
             .name("fs-scan".into())
             .spawn(move || {
                 let start = Instant::now();
-                let result = filesystems_data::scan_partition(&partition, &worker_cancel);
-                let _ = send.send((result, start.elapsed().as_secs_f64()));
+                let mut result = filesystems_data::scan_partition(&partition, &worker_cancel);
+                let elapsed = start.elapsed().as_secs_f64();
+                if let Ok(report) = &mut result {
+                    report.entries.sort_by_key(|entry| Reverse(entry.size));
+                }
+                let _ = send.send((result, elapsed));
             })
         {
             self.scan_done(Err(error), 0.0);
@@ -522,7 +523,7 @@ impl Inner {
         let selected = self
             .selected_partition()
             .is_some_and(|part| partition.same_mount(&part));
-        let mut report = match report {
+        let report = match report {
             Ok(report) => report,
             Err(error) => {
                 if selected {
@@ -532,7 +533,6 @@ impl Inner {
                 return;
             }
         };
-        report.entries.sort_by_key(|entry| Reverse(entry.size));
         if selected {
             self.show_entries(&report.entries, report.entries.len());
         }

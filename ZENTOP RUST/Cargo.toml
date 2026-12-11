@@ -11,5 +11,6 @@ libc = "0.2"
 libloading = "0.9"
 pangocairo = "0.22"
 rustix = { version = "1", features = ["process", "thread", "fs"] }
+serde_core = "1"
 serde_json = "1"
 tempfile = "3"

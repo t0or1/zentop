@@ -113,6 +113,13 @@ fn restores_cache_keeps_selection_and_finishes_scans_on_the_gtk_thread() {
     });
     tab.refresh();
     assert_eq!(changes.get(), 0);
+    used.set(400 * MIB + 1);
+    tab.refresh();
+    assert_eq!(
+        changes.get(),
+        0,
+        "one byte did not change the displayed values"
+    );
     used.set(420 * MIB);
     tab.refresh();
     assert_eq!(changes.get(), 1);

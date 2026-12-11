@@ -768,6 +768,7 @@ dependencies = [
  "libloading",
  "pangocairo",
  "rustix",
+ "serde_core",
  "serde_json",
  "tempfile",
 ]

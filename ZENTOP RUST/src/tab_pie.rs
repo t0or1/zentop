@@ -8,6 +8,7 @@ use gtk::prelude::*;
 use std::{cell::RefCell, fmt::Write};
 
 const TOP_N: usize = 7;
+const OTHERS_CUTOFF: f64 = 0.05;
 
 pub struct PieTab {
     widget: gtk::Box,
@@ -71,18 +72,30 @@ impl PieTab {
 }
 
 fn ranked(rows: &[ProcessRow], total_mem: u64) -> Vec<Slice> {
-    let mut scored: Vec<_> = rows
-        .iter()
-        .filter_map(|row| {
-            let score = row.cpu + row.mem as f64 * 100.0 / total_mem as f64;
-            (score > 0.0).then_some((row, score))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let top = scored.len().min(TOP_N);
-    let (leaders, tail) = scored.split_at(top);
-    let mut slices = Vec::with_capacity(top + 1);
-    for &(row, value) in leaders {
+    // Keep only the displayed leaders, inserting after ties to preserve
+    // input order. Count both rejected candidates and displaced leaders.
+    let mut leaders: Vec<(&ProcessRow, f64)> = Vec::with_capacity(TOP_N);
+    let mut others = 0.0;
+    let mut remaining = 0;
+    let score_of = |row: &ProcessRow| row.cpu + row.mem as f64 * 100.0 / total_mem as f64;
+    for row in rows {
+        let score = score_of(row);
+        if score <= 0.0 || score.is_nan() {
+            continue;
+        }
+        if leaders.len() == TOP_N {
+            remaining += 1;
+            if score <= leaders[TOP_N - 1].1 {
+                others += score;
+                continue;
+            }
+            others += leaders.pop().unwrap().1;
+        }
+        let position = leaders.partition_point(|&(_, value)| value >= score);
+        leaders.insert(position, (row, score));
+    }
+    let mut slices = Vec::with_capacity(leaders.len() + 1);
+    for &(row, value) in &leaders {
         let slice = if leaders
             .iter()
             .any(|(other, _)| other.pid != row.pid && other.name == row.name)
@@ -93,9 +106,19 @@ fn ranked(rows: &[ProcessRow], total_mem: u64) -> Vec<Slice> {
         };
         slices.push(slice);
     }
-    let others = tail.iter().map(|(_, value)| value).sum::<f64>();
-    if others > 0.05 {
-        let mut slice = Slice::new(format!("Others ({})", tail.len()), others);
+    // Summation order can flip the strict cutoff. Only redo the legacy
+    // descending sum when accumulated rounding can affect visibility.
+    if remaining > 1 && (others - OTHERS_CUTOFF).abs() <= f64::EPSILON * remaining as f64 {
+        let mut scores: Vec<_> = rows
+            .iter()
+            .map(score_of)
+            .filter(|&value| value > 0.0)
+            .collect();
+        scores.sort_unstable_by(|a, b| b.total_cmp(a));
+        others = scores[TOP_N..].iter().sum();
+    }
+    if others > OTHERS_CUTOFF {
+        let mut slice = Slice::new(format!("Others ({remaining})"), others);
         slice.other = true;
         slices.push(slice);
     }
@@ -104,14 +127,16 @@ fn ranked(rows: &[ProcessRow], total_mem: u64) -> Vec<Slice> {
 
 fn slices_key(slices: &[Slice]) -> String {
     let total = slices.iter().map(|slice| slice.value).sum::<f64>();
-    let mut key = String::new();
+    let mut key = String::with_capacity(slices.len() * 24);
     for slice in slices {
         let share = if total > 0.0 {
             slice.value / total * 1000.0
         } else {
             0.0
         };
-        let _ = write!(key, "{}\x1f{share:.0}\x1e", slice.label);
+        // Match the previous {:.0} formatting at exact half-way values.
+        let rounded = share.round_ties_even() as u16;
+        let _ = write!(key, "{}\x1f{rounded}\x1e", slice.label);
     }
     key
 }
@@ -169,6 +194,31 @@ mod tests {
     }
 
     #[test]
+    fn late_leaders_preserve_input_order_for_ties_and_count_displaced_rows() {
+        let mut rows: Vec<_> = (1..=10).map(|pid| row(pid, "same", 2.0, 0)).collect();
+        rows.push(row(11, "first", 5.0, 0));
+        rows.push(row(12, "second", 5.0, 0));
+        let slices = ranked(&rows, 1000);
+        assert_eq!(
+            slices
+                .iter()
+                .map(|slice| slice.label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "first",
+                "second",
+                "same · 1",
+                "same · 2",
+                "same · 3",
+                "same · 4",
+                "same · 5",
+                "Others (5)"
+            ]
+        );
+        assert_eq!(slices[7].value, 10.0);
+    }
+
+    #[test]
     fn leaves_out_a_remainder_below_the_display_threshold() {
         let mut rows: Vec<_> = (1..=7).map(|pid| row(pid, "leader", 1.0, 0)).collect();
         rows.push(row(8, "tiny", 0.05, 0));
@@ -178,11 +228,28 @@ mod tests {
     }
 
     #[test]
+    fn remainder_at_the_cutoff_matches_descending_summation() {
+        let mut rows: Vec<_> = (1..=7).map(|pid| row(pid, "leader", 1.0, 0)).collect();
+        let small = [
+            0.00018, 0.00215, 0.02961, 0.00352, 0.00103, 0.01328, 0.00023,
+        ];
+        rows.extend(
+            small
+                .into_iter()
+                .enumerate()
+                .map(|(i, score)| row(8 + i as i32, "tiny", score, 0)),
+        );
+        assert_eq!(ranked(&rows, 1000).len(), 7);
+    }
+
+    #[test]
     fn redraw_key_uses_displayed_shares_and_labels() {
         let before = [Slice::new("a", 50.0), Slice::new("b", 50.0)];
         let jitter = [Slice::new("a", 50.01), Slice::new("b", 49.99)];
         let changed = [Slice::new("a", 50.1), Slice::new("b", 49.9)];
         let renamed = [Slice::new("renamed", 50.0), Slice::new("b", 50.0)];
+        let halfway = [Slice::new("a", 1.0), Slice::new("b", 15.0)];
+        assert_eq!(slices_key(&halfway), "a\x1f62\x1eb\x1f938\x1e");
         assert_eq!(slices_key(&before), slices_key(&jitter));
         assert_ne!(slices_key(&before), slices_key(&changed));
         assert_ne!(slices_key(&before), slices_key(&renamed));
