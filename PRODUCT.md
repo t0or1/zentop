@@ -29,7 +29,7 @@ Not a terminal monitor (htop/btop) and not a stock GTK app: native GTK, deep pro
 
 ## Brand Commitments
 - Name: zentop.
-- Six fixed theme identities (names and unit colors are binding): DEFAULT (GitHub Dark, violet accent), EVA-01 (purple + lime green, red alert), MAGI (black, monochrome amber CRT), EVA-00 (pale blue/white + orange), EVA-02 (red/orange + cream), PASTEL PINK (light pink + fuchsia + lavender).
+- Six themes each use a ground and two accents. Default pairs violet with mint, EVA-01 pairs orchid with lime, MAGI pairs amber with copper, EVA-00 pairs tangerine with ice blue, EVA-02 pairs coral with gold, and Pastel Pink pairs raspberry with violet.
 
 ## Evidence on Hand
 - Original Penpot mockup (tall condensed uppercase type, pill tabs, dense data table).

@@ -3,34 +3,34 @@ name: zentop
 description: A native GTK3 system monitor typeset like a railway timetable.
 colors:
   ground: "#0D1117"
-  strip: "#010409"
-  surface: "#161B22"
-  raised: "#1C2128"
-  rule: "#262C36"
-  rule-strong: "#3D444D"
-  ink: "#E6EDF3"
-  ink-dim: "#9198A1"
-  ink-idle: "#7D8590"
-  accent: "#A78BFA"
-  fill: "#8B5CF6"
-  hot: "#C3ADFF"
-  selection: "#2B2149"
-  selection-ink: "#FFFFFF"
-  graph-ground: "#10151C"
-  graph-grid: "#1B222C"
-  graph-cpu: "#8B5CF6"
-  graph-mem: "#A78BFA"
-  graph-swap: "#F0883E"
-  graph-rx: "#8B5CF6"
-  graph-tx: "#F472B6"
-  series-0: "#8B5CF6"
-  series-1: "#F472B6"
-  series-2: "#3FB950"
-  series-3: "#D29922"
-  series-4: "#58A6FF"
-  series-5: "#F85149"
-  series-6: "#A78BFA"
-  series-7: "#DB61A2"
+  strip: "#090C10"
+  surface: "#1C1F26"
+  raised: "#22252C"
+  rule: "#32343C"
+  rule-strong: "#898894"
+  ink: "#F2EEFF"
+  ink-dim: "#B6B4C3"
+  ink-idle: "#92919E"
+  accent: "#AC94FF"
+  fill: "#AC94FF"
+  hot: "#55D9BD"
+  selection: "#685C9B"
+  selection-ink: "#F2EEFF"
+  graph-ground: "#13171D"
+  graph-grid: "#272A32"
+  graph-cpu: "#AC94FF"
+  graph-mem: "#55D9BD"
+  graph-swap: "#AC94FF"
+  graph-rx: "#AC94FF"
+  graph-tx: "#55D9BD"
+  series-0: "#AC94FF"
+  series-1: "#55D9BD"
+  series-2: "#7F6FBE"
+  series-3: "#AAE4E1"
+  series-4: "#D2C5FF"
+  series-5: "#409F8D"
+  series-6: "#7FB8DD"
+  series-7: "#CDCBDA"
 typography:
   wordmark:
     fontFamily: "Inter, Noto Sans, Ubuntu, sans-serif"
@@ -118,30 +118,26 @@ The six themes are identities, not recolours. Every theme fills the same set of 
 
 ## Colors
 
-All tokens in the frontmatter are the DEFAULT (GitHub Dark) values. Each theme file in `themes/` redefines the same roles.
-
-### Primary
-- **Accent** (`#A78BFA`): checked tab underline, sort arrow, focus.
-- **Fill** (`#8B5CF6`): meters, the CPU graph, progress cells.
-
-### Neutral
-- **Ground** (`#0D1117`), **Strip** (`#010409`), **Surface** (`#161B22`) and **Rule** (`#262C36`) build the page from flat planes and hairlines.
-- **Ink** (`#E6EDF3`), **Dim** (`#9198A1`) and **Idle** (`#7D8590`) form a three-step text ladder; each step is at least 4.5:1 on the ground.
+Each theme has three principal colours. The catalogue shows them in the same order as the table below. Performance and Upgraded share one palette. The frontmatter lists the resolved GTK colours for Default.
 
 ### Theme roster
 
-| theme | ground | ink | accent | fill | hot |
-|---|---|---|---|---|---|
-| default | `#0D1117` | `#E6EDF3` | `#A78BFA` | `#8B5CF6` | `#C3ADFF` |
-| eva01 | `#0F0A1F` | `#ECE6F7` | `#8CFF6B` | `#7B2FD9` | `#A6FF8C` |
-| magi | `#070604` | `#FFB000` | `#FFB000` | `#FFB000` | `#FFE6A8` |
-| eva00 | `#0A1420` | `#E3F0F8` | `#FF8C1A` | `#FF8C1A` | `#FFA347` |
-| eva02 | `#150808` | `#F7EADF` | `#FF6A52` | `#E8412C` | `#FFD23F` |
-| pastel | `#FDF0F5` | `#3D1428` | `#B0105A` | `#E85CA6` | `#B0105A` |
+| Theme | Ground | Accent | Signal |
+|---|---|---|---|
+| default | `#0D1117` | `#AC94FF` | `#55D9BD` |
+| eva01 | `#150E27` | `#B78AFF` | `#A4F566` |
+| magi | `#100D09` | `#FFBF46` | `#FF8056` |
+| eva00 | `#0B1C30` | `#FFAB5F` | `#72D5FF` |
+| eva02 | `#240F16` | `#FF7869` | `#FFD077` |
+| pastel | `#FFF2F7` | `#B32362` | `#7040A0` |
+
+The accent marks focus, active tabs, CPU load, swap and received traffic. The signal colour identifies high load, memory and sent traffic. Text, borders and surfaces use lighter or darker tones. Charts alternate the two accents and their mixes so the legend keeps a separate swatch for each series.
+
+The six base stylesheets set the ink and selection blends to suit each ground. Shared rules live in `themes/common/performance.css`. The Upgraded sheets import the base palette and add `themes/common/upgraded.css`. Tests use GTK to check text at 4.5:1 or higher and graph strokes against the graph surface at 3:1 or higher.
 
 ### Named Rules
 **The Load Band Rule.** CPU below 0.5% and memory below 0.5% use idle ink; CPU from 20% and memory from 5% use hot ink at weight 700. Zero disk rates use idle ink. A row highlight overrides the band with its own contrast colour.
-**The Role Rule.** Code never names a hex value. The code asks the stylesheet for a role (`.zt-c-ink`, `.zt-c-g-cpu`, `.zt-c-s0`…), and a new theme is just one CSS file.
+**The Role Rule.** Use GTK colour roles for drawing. Keep the three catalogue swatches in sync with the base palette.
 
 ## Typography
 
@@ -194,7 +190,7 @@ Cairo DrawingAreas on the graph ground with a hairline grid. History graphs pin 
 ## Do's and Don'ts
 
 ### Do:
-- Do add a theme by writing one CSS file that fills every role, `.zt-c-*` included.
+- Define the ground and two accents in the base sheet. Reuse both shared stylesheets.
 - Do keep numbers in tabular figures and let weight and colour carry load.
 - Do update widgets by setting text or values; build them once.
 

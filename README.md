@@ -35,7 +35,7 @@ The design system lives in `DESIGN.md`.
     * **GPU Memory** shows usage and history for each GPU, with capacity, free memory and peak when available.
 * **Pie Graph:** The top 7 processes by CPU% + memory%, each in its own color, plus the rest as "Others".
 * **File Systems:** A partition table, plus a WizTree-style treemap or pie of any disk. Sizes are disk usage like `du`, scanned on several threads.
-* **Themes:** 6 themes, switched live: Default (GitHub Dark), EVA-01, MAGI, EVA-00, EVA-02 and Pastel Pink. Each comes in two versions:
+* **Themes:** 6 themes, switched live: Default (GitHub Dark), EVA-01, MAGI, EVA-00, EVA-02 and Pastel Pink. The three swatches show the background and two accents shared by both versions.
     * **Performance:** flat and still, the cheapest to draw. This is the default.
     * **Upgraded:** the same palette with depth and motion: lit surfaces, glowing meters, transitions, curved graphs that scroll, and charts and bars that ease between values. Animations only run when something changes.
 * **Right-click menu on a process:**
