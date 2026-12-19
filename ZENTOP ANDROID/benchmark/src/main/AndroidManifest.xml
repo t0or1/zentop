@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries><package android:name="io.github.t0or1.zentop.benchmark"/></queries>
+</manifest>

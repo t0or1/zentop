@@ -1,0 +1,6 @@
+<resources>
+    <style name="Launch" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0D1117</item>
+        <item name="android:fontFamily">@font/inter</item>
+    </style>
+</resources>

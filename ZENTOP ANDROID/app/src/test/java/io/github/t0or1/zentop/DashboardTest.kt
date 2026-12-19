@@ -1,0 +1,109 @@
+package io.github.t0or1.zentop
+
+import androidx.compose.ui.test.*
+import androidx.core.view.drawToBitmap
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import org.junit.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w390dp-h844dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class DashboardTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    private fun capture(name: String) {
+        ui.waitForIdle()
+        ui.runOnIdle {
+            val file = java.io.File("build/reports/previews/$name.png")
+            file.parentFile?.mkdirs()
+            file.outputStream().use {
+                ui.activity.window.decorView.drawToBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+    }
+
+    private fun tab(text: String) = ui.onNodeWithText(text).performScrollTo().performClick()
+
+    @Test fun navigationWithoutPermissions() {
+        val app = ui.activity.application
+        org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.AppOpsManager::class.java)).setMode(
+            android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
+            app.packageName, android.app.AppOpsManager.MODE_IGNORED)
+        ui.onNodeWithText("MEMORY").assertIsDisplayed()
+        tab("APPS")
+        ui.onNodeWithText("Open usage access").assertIsDisplayed()
+        tab("PROCESSES")
+        ui.onNodeWithText("Connect Shizuku").performClick()
+        ui.onNodeWithText("Start Shizuku first").assertExists()
+        tab("FILES")
+        ui.onNodeWithText("Choose folder").assertIsDisplayed()
+        tab("HUD")
+        ui.onNodeWithText("GAMING HUD").assertIsDisplayed()
+        ui.onNodeWithText("CPU").performClick()
+        ui.onNodeWithText("CPU  —", substring = true).assertExists()
+    }
+
+    @Test fun processReaderPauseAndDisconnect() {
+        val app = ui.activity.application as Zentop
+        tab("PROCESSES")
+        ui.runOnIdle {
+            app.advanced.state.value = "ON"
+            app.advanced.reader.value = object : IReader.Stub() {
+                override fun destroy() = Unit
+                override fun sample(listProcesses: Boolean) = if (listProcesses)
+                    "P\t321\t90\tExample\tS\t8388608\t19\n" else ""
+            }
+        }
+        ui.onNodeWithText("Pause").assertIsDisplayed()
+        ui.waitForIdle()
+        Assert.assertTrue("Process sampling requested", app.processes.value)
+        ui.waitUntil(10000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            app.frames.value.tasks.isNotEmpty()
+        }
+        ui.onNodeWithText("Example").assertIsDisplayed()
+        ui.onNodeWithText("Pause").performClick()
+        ui.onNodeWithText("Resume").assertIsDisplayed()
+        Assert.assertFalse(app.processes.value)
+        ui.onNodeWithText("Example").performClick()
+        ui.onNodeWithText("321").assertExists()
+        ui.onNodeWithText("Close").performClick()
+        ui.runOnIdle { app.advanced.close("Disconnected") }
+        ui.onNodeWithText("Connect Shizuku").assertIsDisplayed()
+        ui.onNodeWithText("Example").assertDoesNotExist()
+    }
+
+    @Test fun themeAndFiveTaps() {
+        capture("resources")
+        tab("THEMES")
+        ui.onNodeWithText("Upgraded").performClick()
+        ui.onNodeWithText("PASTEL PINK").performScrollTo().performClick()
+        val app = ui.activity.application as Zentop
+        ui.waitForIdle()
+        Assert.assertEquals(5, app.prefs.getInt("palette", -1))
+        Assert.assertTrue(app.prefs.getBoolean("motion", false))
+        capture("themes")
+        repeat(4) { ui.onNodeWithText("ZENTOP").performClick() }
+        ui.onNodeWithText("Made by Tor1").assertDoesNotExist()
+        ui.onNodeWithText("ZENTOP").performClick()
+        ui.onNodeWithText("Made by Tor1").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Nube").assertIsDisplayed()
+        ui.onNodeWithText("https://steamcommunity.com/id/Tor11_/").assertExists()
+    }
+
+    @Test @Config(sdk = [29], qualifiers = "w740dp-h360dp-land-xhdpi")
+    fun landscapeAndroidTen() {
+        ui.onNodeWithText("MEMORY").assertIsDisplayed()
+        tab("THEMES")
+        ui.onNodeWithText("EVA-02").performScrollTo().assertIsDisplayed()
+        tab("RESOURCES")
+        ui.onNodeWithText("Memory is sampled", substring = true).performScrollTo()
+        ui.onNodeWithText("5 s").assertIsDisplayed().performClick()
+        ui.waitForIdle()
+        Assert.assertEquals(5, (ui.activity.application as Zentop).seconds.value)
+    }
+}

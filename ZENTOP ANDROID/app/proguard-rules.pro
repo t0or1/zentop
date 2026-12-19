@@ -1,0 +1,1 @@
+-keep class io.github.t0or1.zentop.ReaderService { *; }
