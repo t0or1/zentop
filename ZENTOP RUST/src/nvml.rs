@@ -24,6 +24,13 @@ type ProcessQuery<T> = unsafe extern "C" fn(Handle, *mut c_uint, *mut T) -> c_in
 // These layouts and their versioned symbols are defined in NVIDIA's nvml.h.
 #[repr(C)]
 #[derive(Default)]
+struct Utilization {
+    gpu: c_uint,
+    memory: c_uint,
+}
+
+#[repr(C)]
+#[derive(Default)]
 struct PciInfo {
     bus_id_legacy: [u8; 16],
     domain: c_uint,
@@ -148,6 +155,7 @@ pub(crate) struct Nvml {
     power: Option<Power>,
     temp: Option<Temp>,
     pci: Option<Pci>,
+    utilization: Option<MemoryQuery<Utilization>>,
     memory_v1: Option<MemoryQuery<MemoryV1>>,
     memory_v2: Option<MemoryQuery<MemoryV2>>,
     graphics: Option<ProcessVersion>,
@@ -181,6 +189,10 @@ impl Nvml {
             let uuid = library.get(b"nvmlDeviceGetUUID").ok().map(|s| *s);
             let power = library.get(b"nvmlDeviceGetPowerUsage").ok().map(|s| *s);
             let temp = library.get(b"nvmlDeviceGetTemperature").ok().map(|s| *s);
+            let utilization = library
+                .get(b"nvmlDeviceGetUtilizationRates")
+                .ok()
+                .map(|s| *s);
             let pci = library.get(b"nvmlDeviceGetPciInfo_v3").ok().map(|s| *s);
             let memory_v1 = library.get(b"nvmlDeviceGetMemoryInfo").ok().map(|s| *s);
             let memory_v2 = library.get(b"nvmlDeviceGetMemoryInfo_v2").ok().map(|s| *s);
@@ -209,6 +221,7 @@ impl Nvml {
                 power,
                 temp,
                 pci,
+                utilization,
                 memory_v1,
                 memory_v2,
                 graphics,
@@ -282,6 +295,10 @@ impl NvmlDevice {
             })
     }
 
+    pub(crate) fn busy(&self) -> Option<u8> {
+        utilization(self.handle, self.api.utilization?)
+    }
+
     pub(crate) fn memory(&self) -> Option<GpuMemoryUsage> {
         if let Some(query) = self.api.memory_v2 {
             let mut memory = MemoryV2 {
@@ -352,6 +369,13 @@ impl NvmlDevice {
     }
 }
 
+fn utilization(handle: Handle, query: MemoryQuery<Utilization>) -> Option<u8> {
+    let mut value = Utilization::default();
+    // SAFETY: nvmlDeviceGetUtilizationRates writes two unsigned integers.
+    let status = unsafe { query(handle, &mut value) };
+    (status == SUCCESS && value.gpu <= 100).then_some(value.gpu as u8)
+}
+
 fn usage(total: u64, free: u64, reserved: Option<u64>) -> Option<GpuMemoryUsage> {
     let used = total.checked_sub(free)?;
     (total > 0).then_some(GpuMemoryUsage {
@@ -365,6 +389,21 @@ fn usage(total: u64, free: u64, reserved: Option<u64>) -> Option<GpuMemoryUsage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utilization_is_gpu_time_and_not_memory_traffic() {
+        unsafe extern "C" fn sample(_: Handle, ptr: *mut Utilization) -> c_int {
+            unsafe {
+                *ptr = Utilization { gpu: 71, memory: 3 };
+            }
+            SUCCESS
+        }
+        unsafe extern "C" fn denied(_: Handle, _: *mut Utilization) -> c_int {
+            3
+        }
+        assert_eq!(utilization(std::ptr::null_mut(), sample), Some(71));
+        assert_eq!(utilization(std::ptr::null_mut(), denied), None);
+    }
 
     #[test]
     fn memory_uses_occupied_bytes_and_exposes_reservation_as_a_subset() {

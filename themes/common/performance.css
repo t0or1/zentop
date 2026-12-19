@@ -37,6 +37,14 @@ window {
     border-bottom: 1px solid @zt_rule;
     padding: 0 20px;
 }
+button.title-label {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+}
 .title-label {
     color: @zt_ink;
     font-weight: 800;
@@ -62,7 +70,7 @@ stackswitcher.pill-switcher button:checked {
     color: @zt_ink;
     border-bottom-color: @zt_accent;
 }
-/* Resources sub-pages: GENERAL MEASUREMENTS | POWER CONSUMPTION | TEMPERATURES */
+/* Resources and Themes sub-pages */
 stackswitcher.zt-subtabs button {
     background-color: transparent;
     background-image: none;
@@ -257,8 +265,13 @@ checkbutton check, radiobutton radio { border: 1px solid @zt_strong; background-
 .zt-c-s6 { color: mix(@zt_accent, @zt_signal, 0.52); }
 .zt-c-s7 { color: mix(@zt_ink, @zt_bg, 0.16); }
 
-/* ---- keyboard focus: a ring in the accent, drawn only on the focused
-   widget and only after keyboard use (GTK's focus-visible), so it costs
-   nothing while you use the mouse ---- */
+/* Keyboard focus */
 *:focus { outline-color: @zt_accent; outline-style: solid; outline-width: 2px; outline-offset: -2px; }
 treeview.data-table:focus { outline-width: 1px; outline-offset: -1px; }
+
+/* GTK can leave focus on a different tab from the selected page. */
+stackswitcher.zt-subtabs button:focus { outline-style: none; outline-width: 0; }
+stackswitcher.zt-subtabs.zt-keyboard button:focus label {
+    text-decoration-line: underline;
+    text-decoration-color: @zt_accent;
+}

@@ -123,6 +123,7 @@ fn restores_cache_keeps_selection_and_finishes_scans_on_the_gtk_thread() {
     used.set(420 * MIB);
     tab.refresh();
     assert_eq!(changes.get(), 1);
+    assert!(status.label().contains("Usage changed by +120.0MB"));
     let (_, iter) = selection.selected().unwrap();
     assert_eq!(model.value(&iter, 6).get::<i32>().unwrap(), 42);
     assert!(selection.path_is_selected(&first));

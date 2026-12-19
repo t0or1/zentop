@@ -19,10 +19,27 @@ fn theme_variants_share_one_selection_and_only_notify_on_change() {
     let children = tab.widget().children();
     let pages = children[1].downcast_ref::<gtk::Stack>().unwrap();
     assert_eq!(pages.visible_child_name().as_deref(), Some("upgraded"));
-    let performance = radios(pages, "performance");
-    let upgraded = radios(pages, "upgraded");
-    assert_eq!(performance.len(), THEMES.len());
-    assert_eq!(upgraded.len(), THEMES.len());
+    let filters = children[0].downcast_ref::<gtk::Box>().unwrap().children();
+    let categories = filters[0]
+        .downcast_ref::<gtk::StackSwitcher>()
+        .unwrap()
+        .stack()
+        .unwrap();
+    let effects = filters[1]
+        .downcast_ref::<gtk::StackSwitcher>()
+        .unwrap()
+        .stack()
+        .unwrap();
+    assert_eq!(&effects, pages);
+    assert_eq!(categories.visible_child_name().as_deref(), Some("dark"));
+    let performance = radios(pages, "performance", "dark");
+    let upgraded = radios(pages, "upgraded", "dark");
+    let light = radios(pages, "performance", "light");
+    let light_upgraded = radios(pages, "upgraded", "light");
+    assert_eq!(performance.len(), 5);
+    assert_eq!(upgraded.len(), 5);
+    assert_eq!(light.len(), 1);
+    assert_eq!(light_upgraded.len(), 1);
     assert_eq!(upgraded[1].group().len(), THEMES.len() * 2);
     assert!(upgraded[1].is_active());
     assert!(performance.iter().all(|radio| !radio.is_active()));
@@ -41,21 +58,55 @@ fn theme_variants_share_one_selection_and_only_notify_on_change() {
         *changes.borrow(),
         [(THEMES[3].id.into(), false), (THEMES[3].id.into(), true)]
     );
+    categories.set_visible_child_name("light");
+    assert!(light_upgraded[0].is_mapped());
+    assert!(!upgraded[3].is_mapped());
+    assert!(upgraded[3].is_active());
+    pages.set_visible_child_name("performance");
+    assert!(light[0].is_mapped());
+    assert_eq!(changes.borrow().len(), 2);
+    light[0].set_active(true);
+    pages.set_visible_child_name("upgraded");
+    light_upgraded[0].set_active(true);
+    assert!(!light[0].is_active());
+    assert!(!upgraded[3].is_active());
+    assert_eq!(
+        &changes.borrow()[2..],
+        [("pastel".into(), false), ("pastel".into(), true)]
+    );
     tab.redraw();
+
+    for (upgraded, variant) in [(false, "performance"), (true, "upgraded")] {
+        let restored = ThemesTab::new(&ctx, "pastel", upgraded, |_, _| {
+            panic!("opening Themes must not change preferences")
+        });
+        let children = restored.widget().children();
+        let pages = children[1].downcast_ref::<gtk::Stack>().unwrap();
+        assert_eq!(pages.visible_child_name().as_deref(), Some(variant));
+        let page = pages.visible_child().and_downcast::<gtk::Box>().unwrap();
+        let groups = page.children()[2].clone().downcast::<gtk::Stack>().unwrap();
+        assert_eq!(groups.visible_child_name().as_deref(), Some("light"));
+        assert!(radios(pages, variant, "light")[0].is_active());
+    }
 
     // SAFETY: the test does not use the offscreen window after destroying it.
     unsafe { window.destroy() };
 }
 
-fn radios(pages: &gtk::Stack, variant: &str) -> Vec<gtk::RadioButton> {
+fn radios(pages: &gtk::Stack, variant: &str, category: &str) -> Vec<gtk::RadioButton> {
     let page = pages
         .child_by_name(variant)
         .unwrap()
         .downcast::<gtk::Box>()
         .unwrap();
-    page.children()
+    page.children()[2]
+        .downcast_ref::<gtk::Stack>()
+        .unwrap()
+        .child_by_name(category)
+        .and_downcast::<gtk::Box>()
+        .unwrap()
+        .children()
         .into_iter()
-        .skip(2)
         .map(|hit| {
             let row = hit
                 .downcast::<gtk::EventBox>()

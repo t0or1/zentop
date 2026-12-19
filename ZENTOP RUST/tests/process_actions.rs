@@ -91,7 +91,13 @@ fn menu_actions_use_the_selected_child_and_isolated_preferences() {
                 .content_area()
                 .children()
                 .into_iter()
-                .find_map(|widget| widget.downcast::<gtk::Grid>().ok())
+                .find_map(|widget| widget.downcast::<gtk::ScrolledWindow>().ok())
+                .unwrap()
+                .child()
+                .and_downcast::<gtk::Viewport>()
+                .unwrap()
+                .child()
+                .and_downcast::<gtk::Grid>()
                 .unwrap();
             let labels: Vec<_> = grid
                 .children()
@@ -107,6 +113,31 @@ fn menu_actions_use_the_selected_child_and_isolated_preferences() {
                     .any(|label| matches!(label.as_str(), "512.0MB" | "512,0MB"))
             );
             assert!(labels.iter().any(|label| label == "64B"));
+            let widgets = dialog.content_area().children();
+            let controls = widgets[1].downcast_ref::<gtk::Box>().unwrap().children();
+            let read = controls[2].downcast_ref::<gtk::Button>().unwrap();
+            let value = controls[3].downcast_ref::<gtk::Label>().unwrap();
+            assert!(value.text().is_empty());
+            read.clicked();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !read.is_sensitive() && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(read.is_sensitive());
+            assert!(
+                value.text().starts_with("PSS  ")
+                    || matches!(
+                        value.text().as_str(),
+                        "Permission denied" | "PSS unavailable"
+                    )
+            );
+            assert!(
+                widgets
+                    .iter()
+                    .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                    .any(|l| l.text().starts_with("RSS ") && l.text().contains("Peak"))
+            );
         },
     );
 

@@ -171,6 +171,23 @@ fn sensor_pages_preserve_grouping_readings_warnings_and_empty_state() {
     );
     assert_eq!(text(&power_model, "1:0", 6).as_deref(), Some("3.25 W"));
 
+    // An identical instantaneous reading must still update the rolling
+    // average. A changed battery note alone also needs to reach the model.
+    power.refresh();
+    assert_eq!(text(&power_model, "1:0", 6).as_deref(), Some("3.50 W"));
+    write(&battery.join("status"), "Discharging");
+    power.refresh();
+    assert_eq!(
+        text(&power_model, "1:0", 1).as_deref(),
+        Some("BAT0 (discharging)")
+    );
+    temp.refresh();
+    assert_eq!(changed.get(), 2, "an unavailable value stays unchanged");
+    write(&cpu.join("temp2_input"), "68000");
+    temp.refresh();
+    assert_eq!(changed.get(), 3);
+    assert_eq!(text(&temp_model, "0:1", 4).as_deref(), Some("68.0°C"));
+
     provider
         .load_from_data(b".zt-c-s0 { color: #ABCDEF; }")
         .unwrap();
@@ -202,6 +219,35 @@ fn sensor_pages_preserve_grouping_readings_warnings_and_empty_state() {
         label(&temp, 3)
             .text()
             .starts_with("No temperature sensors found.")
+    );
+    write(&battery.join("capacity"), "67");
+    let other = sys.join("class/power_supply/BAT1");
+    write(&other.join("type"), "Battery");
+    write(&other.join("capacity"), "42");
+    hub.borrow_mut().discover();
+    power.rebuild();
+    power.refresh();
+    let summaries: Vec<_> = power
+        .widget()
+        .children()
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Box>())
+        .filter_map(|line| {
+            line.children()
+                .first()?
+                .downcast_ref::<gtk::Label>()
+                .map(|l| l.text().to_string())
+        })
+        .collect();
+    assert!(
+        summaries
+            .iter()
+            .any(|s| s.contains("BAT0") && s.contains("67%") && s.contains("charging"))
+    );
+    assert!(
+        summaries
+            .iter()
+            .any(|s| s.contains("BAT1") && s.contains("42%"))
     );
     // SAFETY: the test never accesses these local windows after destruction.
     unsafe {

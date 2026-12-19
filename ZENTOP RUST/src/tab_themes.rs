@@ -1,7 +1,7 @@
 use crate::{
     graphs::ColorChip,
-    theme::THEMES,
-    util::{AppContext, ui},
+    theme::{Ink, THEMES},
+    util::{AppContext, fmt, ui},
 };
 use gtk::{glib, prelude::*};
 use std::{cell::Cell, rc::Rc};
@@ -29,13 +29,14 @@ impl ThemesTab {
     ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let pages = gtk::Stack::new();
-        let switcher = gtk::StackSwitcher::new();
-        switcher.set_stack(Some(&pages));
-        switcher.set_halign(gtk::Align::Start);
-        switcher.style_context().add_class("zt-subtabs");
-        ui::margins(&switcher, 20, 20, 12, 0);
-        widget.pack_start(&switcher, false, false, 0);
+        let groups = [gtk::Stack::new(), gtk::Stack::new()];
+        let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        ui::margins(&toolbar, 20, 20, 12, 0);
+        toolbar.pack_start(&ctx.subtabs(&groups[0]), false, false, 0);
+        toolbar.pack_end(&ctx.subtabs(&pages), false, false, 0);
+        widget.pack_start(&toolbar, false, false, 0);
 
+        let mut initial_group = "dark";
         let mut chips = Vec::with_capacity(THEMES.len() * 6);
         let mut radios: Vec<(gtk::RadioButton, &'static str, bool)> =
             Vec::with_capacity(THEMES.len() * 2);
@@ -43,14 +44,14 @@ impl ThemesTab {
             (
                 false,
                 "performance",
-                "PERFORMANCE THEMES",
+                "PERFORMANCE",
                 "PERFORMANCE  ·  SELECT A THEME",
                 PERFORMANCE_NOTE,
             ),
             (
                 true,
                 "upgraded",
-                "UPGRADED THEMES",
+                "UPGRADED",
                 "UPGRADED  ·  SELECT A THEME",
                 UPGRADED_NOTE,
             ),
@@ -65,6 +66,12 @@ impl ThemesTab {
             note.set_margin_bottom(8);
             page.pack_start(&note, false, false, 0);
 
+            let categories = &groups[usize::from(upgraded)];
+            let dark = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let light = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            categories.add_titled(&dark, "dark", "DARK");
+            categories.add_titled(&light, "light", "LIGHT");
+            page.pack_start(categories, true, true, 0);
             for theme in THEMES {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
                 row.style_context().add_class("zt-theme-row");
@@ -96,16 +103,33 @@ impl ThemesTab {
                     target.set_active(true);
                     glib::Propagation::Stop
                 });
-                page.pack_start(&hit, false, false, 0);
+                // The first swatch is the actual background of both variants.
+                let group = if fmt::contrast_ink(theme.c1) == Ink::Black {
+                    if theme.id == current {
+                        initial_group = "light";
+                    }
+                    &light
+                } else {
+                    &dark
+                };
+                group.pack_start(&hit, false, false, 0);
                 radios.push((radio, theme.id, upgraded));
             }
             pages.add_titled(&page, name, title);
         }
 
-        switcher.set_homogeneous(false);
         ctx.add_stack(&pages);
         widget.pack_start(&pages, true, true, 0);
         pages.show_all();
+        for group in &groups {
+            ctx.add_stack(group);
+        }
+        // Browsing categories never changes the active palette or its style.
+        groups[0]
+            .bind_property("visible-child-name", &groups[1], "visible-child-name")
+            .sync_create()
+            .build();
+        groups[0].set_visible_child_name(initial_group);
         pages.set_visible_child_name(if current_upgraded {
             "upgraded"
         } else {

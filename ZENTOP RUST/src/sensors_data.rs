@@ -1,6 +1,8 @@
+mod battery;
 use crate::hw_info::HwInfo;
 use crate::nvml::{Nvml, NvmlDevice};
 use crate::proc_reader::ProcReader;
+use battery::Battery;
 use gtk::glib::monotonic_time;
 use rustix::fs::{Access, access};
 use std::cmp::Ordering;
@@ -113,33 +115,37 @@ impl Sensor {
             ReadMode::NvmlTemp(device) => return device.temperature(),
             _ => {}
         }
-        let Some(value) = self.reader.as_mut().and_then(read_number) else {
-            return f64::NAN;
-        };
-        if let Some(status) = &mut self.status
-            && status.read(true)
-        {
-            self.note = Some(
+        if let Some(status) = &mut self.status {
+            self.note = status.read(true).then(|| {
                 String::from_utf8_lossy(status.bytes())
                     .trim()
-                    .to_lowercase(),
-            );
+                    .to_lowercase()
+            });
         }
-        match &mut self.mode {
-            ReadMode::Energy { previous, wrap } => {
-                let Some((old, sampled_at)) = previous.replace((value, now)) else {
-                    return f64::NAN;
-                };
-                let mut delta = i128::from(value) - i128::from(old);
-                if delta < 0 && *wrap > 0 {
-                    delta += i128::from(*wrap);
-                }
-                if old >= 0 && delta >= 0 && now > sampled_at {
-                    delta as f64 / (now - sampled_at) as f64
-                } else {
-                    f64::NAN
-                }
+        let reading = self.reader.as_mut().and_then(read_number);
+        if let ReadMode::Energy { previous, wrap } = &mut self.mode {
+            // Never interpret a failed counter read as a wrap, or span a gap.
+            let Some(value) = reading.filter(|&n| n >= 0 && (*wrap <= 0 || n <= *wrap)) else {
+                *previous = None;
+                return f64::NAN;
+            };
+            let Some((old, sampled_at)) = previous.replace((value, now)) else {
+                return f64::NAN;
+            };
+            let mut delta = i128::from(value) - i128::from(old);
+            if delta < 0 && *wrap > 0 {
+                delta += i128::from(*wrap);
             }
+            return if delta >= 0 && now > sampled_at {
+                delta as f64 / (now - sampled_at) as f64
+            } else {
+                f64::NAN
+            };
+        }
+        let Some(value) = reading else {
+            return f64::NAN;
+        };
+        match &mut self.mode {
             ReadMode::CurrentVoltage(voltage) => read_number(voltage).map_or(f64::NAN, |volt| {
                 (value as f64 * volt as f64).abs() * self.scale
             }),
@@ -151,6 +157,7 @@ impl Sensor {
 
 pub struct SensorHub {
     pub power: Vec<Sensor>,
+    pub(crate) batteries: Vec<Battery>,
     pub temps: Vec<Sensor>,
     pub rapl_locked: bool,
     pub group_title: HashMap<String, String>,
@@ -180,6 +187,7 @@ impl SensorHub {
         let hw_info = HwInfo::with_roots(sys_root.clone(), root);
         Self {
             power: Vec::new(),
+            batteries: Vec::new(),
             temps: Vec::new(),
             rapl_locked: false,
             group_title: HashMap::new(),
@@ -195,6 +203,18 @@ impl SensorHub {
         let mut lists = ["hwmon", "power_supply", "powercap", "thermal"]
             .map(|name| list_dir(&self.sys_root.join("class").join(name)));
         lists[3].retain(|name| name.starts_with("thermal_zone"));
+        // A hotplugged core may add a channel without adding a hwmon device.
+        // Compare filenames only on the existing topology poll, never readings.
+        let base = self.sys_root.join("class/hwmon");
+        let chips = &mut lists[0];
+        for i in 0..chips.len() {
+            let dir = base.join(&chips[i]);
+            for file in list_dir(&dir) {
+                if file.ends_with("_input") || file.ends_with("_average") {
+                    chips.push(format!("{}/{file}", chips[i]));
+                }
+            }
+        }
         if self.topology.as_ref() == Some(&lists) {
             return false;
         }
@@ -203,6 +223,7 @@ impl SensorHub {
     }
 
     pub fn discover(&mut self) {
+        self.batteries.clear();
         self.power.clear();
         self.temps.clear();
         self.rapl_locked = false;
@@ -234,6 +255,11 @@ impl SensorHub {
         };
         for sensor in sensors {
             sensor.sample(now);
+        }
+        if kind == SensorKind::Power {
+            for battery in &mut self.batteries {
+                battery.sample(now, &self.power);
+            }
         }
     }
 
@@ -345,6 +371,9 @@ impl SensorHub {
             {
                 continue;
             }
+            if dir.join("capacity").is_file() {
+                self.batteries.push(Battery::new(&name, dir.clone()));
+            }
             let power = dir.join("power_now");
             let current = dir.join("current_now");
             let voltage = dir.join("voltage_now");
@@ -403,6 +432,9 @@ impl SensorHub {
     }
 
     fn discover_nvml(&mut self) {
+        if self.sys_root != Path::new("/sys") {
+            return;
+        }
         if self.nvml.is_none() {
             self.nvml = Nvml::open();
         }
@@ -921,6 +953,36 @@ mod tests {
     }
 
     #[test]
+    fn rapl_never_counts_invalid_energy_as_a_wrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let zone = "powercap/intel-rapl:0";
+        sysfs(
+            root,
+            zone,
+            &[("energy_uj", "800"), ("max_energy_range_uj", "1000")],
+        );
+        let mut hub = SensorHub::with_roots(root, root);
+        hub.discover();
+        hub.sample_at(SensorKind::Power, 1000);
+        for (time, reading) in [
+            (2000, "-1"),
+            (3000, "900"),
+            (4000, "unavailable"),
+            (5000, "5"),
+        ] {
+            sysfs(root, zone, &[("energy_uj", reading)]);
+            hub.sample_at(SensorKind::Power, time);
+            assert!(hub.power[0].value.is_nan());
+            assert_eq!(hub.power[0].samples, 0);
+        }
+        sysfs(root, zone, &[("energy_uj", "15")]);
+        hub.sample_at(SensorKind::Power, 6000);
+        assert_eq!(hub.power[0].value, 0.01);
+        assert_eq!(hub.power[0].samples, 1);
+    }
+
+    #[test]
     fn rapl_wrap_and_permissions_preserve_energy_statistics() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1038,6 +1100,30 @@ mod tests {
             (sensor.low, sensor.peak, sensor.avg(), sensor.samples),
             (7.0, 7.0, 7.0, 1)
         );
+    }
+
+    #[test]
+    fn detects_channels_appearing_and_disappearing_on_the_same_chip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let chip = "hwmon/hwmon1";
+        sysfs(
+            root,
+            chip,
+            &[("name", "coretemp"), ("temp1_input", "40000")],
+        );
+        let mut hub = SensorHub::with_roots(root, root);
+        hub.discover();
+        assert!(!hub.topology_changed());
+        sysfs(root, chip, &[("temp2_input", "47000")]);
+        assert!(hub.topology_changed());
+        hub.discover();
+        assert_eq!(
+            hub.temps.iter().filter(|s| s.source == "coretemp").count(),
+            2
+        );
+        fs::remove_file(root.join("class/hwmon/hwmon1/temp2_input")).unwrap();
+        assert!(hub.topology_changed());
     }
 
     #[test]

@@ -69,6 +69,66 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
     pause.set_active(false);
     wait_until(|| model.iter_n_children(None) > 0);
 
+    let children = root.children();
+    let header = children[0].downcast_ref::<gtk::Box>().unwrap();
+    let panel = children[2].downcast_ref::<gtk::Box>().unwrap();
+    let click = |bar: &gtk::Box, label: &str| {
+        bar.children()
+            .into_iter()
+            .filter_map(|c| c.downcast::<gtk::Button>().ok())
+            .find(|button| button.label().as_deref() == Some(label))
+            .unwrap()
+            .clicked();
+    };
+    let check_credits = |bar: &gtk::Box| {
+        let credits = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.is_visible() && w.transient_for().as_ref() == Some(widget.upcast_ref()))
+        };
+        for _ in 0..4 {
+            click(bar, "ZENTOP");
+            assert!(credits().is_none());
+        }
+        click(bar, "ZENTOP");
+        let popup = credits().expect("the fifth click opens the credits");
+        assert!(popup.is_modal());
+        let contents = popup.child().and_downcast::<gtk::Box>().unwrap().children();
+        assert_eq!(
+            contents[0].downcast_ref::<gtk::Label>().unwrap().text(),
+            "Made by Tor1"
+        );
+        let sprite = contents[1]
+            .downcast_ref::<gtk::Image>()
+            .unwrap()
+            .pixbuf()
+            .unwrap();
+        assert_eq!((sprite.width(), sprite.height()), (192, 208));
+        let link = contents[2].downcast_ref::<gtk::LinkButton>().unwrap();
+        assert_eq!(link.uri().unwrap(), "https://steamcommunity.com/id/Tor11_/");
+        assert_eq!(link.label(), link.uri());
+        let background = popup
+            .style_context()
+            .style_property_for_state("background-color", gtk::StateFlags::NORMAL)
+            .get::<gtk::gdk::RGBA>()
+            .unwrap();
+        let pastel = THEMES.iter().find(|t| t.id == "pastel").unwrap();
+        assert_eq!(background, pastel.c1.parse().unwrap());
+        popup.close();
+        wait_until(|| credits().is_none());
+    };
+    check_credits(header);
+    click(header, "COMPACT");
+    assert!(panel.is_visible());
+    assert!(!stack.is_visible());
+    let compact_bar = panel.children()[0].clone().downcast::<gtk::Box>().unwrap();
+    check_credits(&compact_bar);
+    click(&compact_bar, "PIN");
+    click(&compact_bar, "RESTORE");
+    assert!(!panel.is_visible());
+    assert!(stack.is_visible());
+    assert_eq!(stack.visible_child_name().as_deref(), Some("processes"));
     let holder = |name| {
         stack
             .child_by_name(name)
@@ -120,7 +180,13 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
         .child_by_name("upgraded")
         .and_downcast::<gtk::Box>()
         .unwrap();
-    let row = page.children()[3]
+    let categories = page.children()[2].clone().downcast::<gtk::Stack>().unwrap();
+    assert_eq!(categories.visible_child_name().as_deref(), Some("dark"));
+    let dark = categories
+        .child_by_name("dark")
+        .and_downcast::<gtk::Box>()
+        .unwrap();
+    let row = dark.children()[1]
         .downcast_ref::<gtk::EventBox>()
         .unwrap()
         .child()
@@ -137,6 +203,7 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
         gtk::StackTransitionType::SlideLeftRight
     );
     assert_eq!(themes.transition_duration(), 220);
+    check_credits(header);
     let persisted: serde_json::Value =
         serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
     assert_eq!(persisted["theme"], THEMES[1].id);

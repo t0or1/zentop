@@ -16,7 +16,24 @@ use zentop::{
 #[ignore = "requires an X11 or Wayland display"]
 fn graphs_render_recent_samples_and_run_transitions_only_while_mapped() {
     gtk::init().expect("GTK display");
+    verify_fill_gaps();
     let theme = Rc::new(RefCell::new(ThemeColors::default()));
+    // When the ring wraps, a missing series must not inherit an old spike.
+    let partial = HistoryGraph::new(theme.clone(), ["s0", "s1"], 100., true, 120);
+    partial.push(&[2., 900.]);
+    for _ in 0..HISTORY_LEN {
+        partial.push(&[2.]);
+    }
+    let peaks = Rc::new(RefCell::new(Vec::new()));
+    partial.set_scale_text({
+        let peaks = peaks.clone();
+        move |v| {
+            peaks.borrow_mut().push(v);
+            v.to_string()
+        }
+    });
+    capture(partial.widget(), 240, 120);
+    assert_eq!(peaks.borrow().last(), Some(&2.5));
     let history = HistoryGraph::new(theme.clone(), ["s0", "s1"], 100.0, true, 120);
     let recent = HistoryGraph::new(theme.clone(), ["s0", "s1"], 100.0, true, 120);
     let sample_count = HISTORY_LEN + 5;
@@ -176,4 +193,34 @@ fn draw(widget: &gtk::DrawingArea, width: i32, height: i32) -> Vec<u8> {
         .with_data(|data| pixels.extend_from_slice(data))
         .unwrap();
     pixels
+}
+
+fn verify_fill_gaps() {
+    let theme = Rc::new(RefCell::new(ThemeColors::default()));
+    let window = gtk::OffscreenWindow::new();
+    let style = window.style_context();
+    let provider = gtk::CssProvider::new();
+    provider
+        .load_from_data(
+            b".zt-c-g-bg {color: #000;} .zt-c-g-grid {color: #000;} .zt-c-s0 {color: #fff;}",
+        )
+        .unwrap();
+    gtk::StyleContext::add_provider_for_screen(
+        &gdk::Screen::default().unwrap(),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    theme.borrow_mut().read_from(&style);
+    assert_eq!(theme.borrow().hex("g-bg"), "#000000");
+    assert_eq!(theme.borrow().hex("s0"), "#FFFFFF");
+    let graph = HistoryGraph::new(theme, ["s0"], 100., false, 100);
+    for n in 0..60 {
+        graph.push(&[if (15..45).contains(&n) { f64::NAN } else { 80. }]);
+    }
+    let data = capture(graph.widget(), 590, 100);
+    let pixel = |x, y| data[(y * 590 + x) * 4usize];
+    let (left, missing, right) = (pixel(70usize, 80usize), pixel(295, 80), pixel(520, 80));
+    gtk::StyleContext::remove_provider_for_screen(&gdk::Screen::default().unwrap(), &provider);
+    assert!(right > 0);
+    assert_eq!((left, missing), (right, 0));
 }

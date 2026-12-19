@@ -18,24 +18,34 @@ The design system lives in `DESIGN.md`.
 ## Features
 
 * **Processes:** List or tree view.
-    * Sort by any column.
-    * Search, plus All/My/Active filters.
-    * Pause the table while you browse.
-    * Optional per-process VRAM and GPU RAM columns.
+    * Use **COLUMNS** or right-click a header to choose columns, including PID. Drag headers to reorder them. ZENTOP remembers the layout, sort direction and CPU scale. Use **Reset columns and sort** to restore the defaults.
+    * Press **Ctrl+F** or type in the table to search by name. Use `pid:1234` for an exact process ID or `user:alice` for an exact username. Combine with All, My or Active Processes.
+    * In the list, search filters the rows. In the tree, **Enter** and **Shift+Enter** cycle through matches and expand their parents. **Esc** clears the search.
+    * Click the process count to see the combined CPU and resident memory (Σ RSS) of matching processes, including collapsed descendants that match. Shared pages may be counted more than once.
+    * CPU defaults to 100% per logical processor. Choose **CPU as % of system** to divide by the number of online logical processors. The header changes to **CPU SYS**.
+    * Press **Space** with the table focused to pause or resume updates.
+    * **HISTORY** shows the last 60 seconds of CPU activity sampled on this page. The line tracks the busiest process in each sample. Hover or focus the graph and use **←** and **→** to see the three busiest processes before filtering. **End** returns to live data. Here 100% means one logical CPU. Short spikes between samples can be missed. History stays in memory and clears when switched off.
+    * Enable **Usage bars on sorted CPU or memory** in **COLUMNS** for a small indicator in the active sort column. A full bar means 100% on the selected CPU scale or the full system RAM capacity.
+    * **APPS** opens a read-only view of all processes. Expand a group to see its members. Double-click a process or press **Enter** to return to its row. This clears any filters hiding the target. The table's pause and CPU scale also apply here.
+    * Right-click a process and choose **Properties** for a 60-second CPU and RSS history with minimum, latest and peak readings. CPU here always uses 100% per logical processor. The inspector follows one PID and start time, and stops when that instance disappears. **Copy PID** and **Copy path** work independently. **Read PSS** takes a one-time proportional memory reading in the background when permitted.
+    * Choose **VRAM** or **GPU RAM** in **COLUMNS** for dedicated or shared GPU memory. Both start hidden. ZENTOP remembers each column and samples GPU memory per process only while either column is visible.
 * **Resources** has four sub-pages.
     * **General Measurements:** history graphs for CPU, memory + swap and network, plus a per-core board with each core's clock speed. Each section names its hardware: CPU model, RAM type/speed/modules, swap kind (zram, zswap, partition, file) and the network card.
+    * Expand **WAIT PRESSURE** at the bottom of General Measurements on systems with [Linux PSI](https://docs.kernel.org/accounting/psi.html). Each percentage is the ten-second average of time at least one task was waiting for CPU, memory or I/O. These values measure waiting separately from utilization.
     * **Power Consumption:** every power sensor the system exposes:
         * RAPL (CPU package, cores, iGPU, DRAM, platform)
         * hwmon power and energy (amdgpu, zenpower, zenergy, i915/xe)
-        * batteries
+        * batteries, including a separate charge trend for each system battery reporting a percentage. Capacity updates every 15 seconds or on a detected charging transition. After a minute of uninterrupted discharge the change is shown in percentage points over the observed interval, up to ten minutes.
         * NVIDIA GPUs through NVML
     * **Temperatures:** every hwmon and thermal-zone sensor, grouped by device (CPU, GPU, NVMe, chipset, Wi-Fi…).
         * Each sensor shows its min, peak and the driver's own warning and critical thresholds.
     * Both pages name each device (CPU model, GPU, drive, motherboard...) and say what every sensor measures.
-    * **GPU Memory** shows usage and history for each GPU, with capacity, free memory and peak when available.
-* **Pie Graph:** The top 7 processes by CPU% + memory%, each in its own color, plus the rest as "Others".
+    * **GPU Memory** shows memory usage and history for each GPU, with capacity, free memory and peak when available. The activity line uses [AMDGPU busy](https://docs.kernel.org/gpu/amdgpu/thermal.html) or [NVIDIA NVML](https://docs.nvidia.com/deploy/nvml-api/structnvmlUtilization__t.html) when available. On drivers exposing [DRM engine times](https://docs.kernel.org/gpu/drm-usage-stats.html), two samples can provide separate estimates for visible clients. Engines can overlap. Their percentages should not be added together.
+* **Pie Graph** ranks seven processes and groups the rest as **Others**. **MIX** uses CPU % plus RSS as a percentage of system RAM. **CPU** shows each process’s share of sampled CPU use, excluding idle capacity. **RAM** shows its share of summed RSS, which may count shared pages more than once. Select an individual slice or name to locate the process in the table.
+* **COMPACT** reduces the window to CPU, RAM and two small graphs. It uses the header readings every two seconds and skips process scans. **PIN** requests always-on-top placement where supported. **RESTORE** returns to the previous view.
+* **HUD** creates optional MangoHud profiles for individual games. See [Gaming overlay](#gaming-overlay).
 * **File Systems:** A partition table, plus a WizTree-style treemap or pie of any disk. Sizes are disk usage like `du`, scanned on several threads.
-* **Themes:** 6 themes, switched live: Default (GitHub Dark), EVA-01, MAGI, EVA-00, EVA-02 and Pastel Pink. The three swatches show the background and two accents shared by both versions.
+* **Themes:** Browse **Dark** (Default, EVA-01, MAGI, EVA-00 and EVA-02) or **Light** (Pastel Pink). Choose Performance or Upgraded independently. A theme only takes effect when you select its row. The swatches show the background and two accents.
     * **Performance:** flat and still, the cheapest to draw. This is the default.
     * **Upgraded:** the same palette with depth and motion: lit surfaces, glowing meters, transitions, curved graphs that scroll, and charts and bars that ease between values. Animations only run when something changes.
 * **Right-click menu on a process:**
@@ -46,6 +56,29 @@ The design system lives in `DESIGN.md`.
     * Open File Location
     * Highlight Color
     * Properties
+
+### How APPS groups processes
+
+ZENTOP looks for per-instance [systemd application units](https://systemd.io/DESKTOP_ENVIRONMENTS/) under `app.slice` in cgroup v2. Groups use the entire scope path. A group describes an OS scope, which can include helper programs and several profiles of the same app. Processes with missing or ambiguous metadata, including known terminal and game launcher scopes, stay individual. A desktop without dedicated scopes may show only individual processes.
+
+Only the open APPS view requests group metadata. Membership is cached by PID and start time and rechecked every 12 seconds. The subtotal is summed RSS, so shared pages may be counted more than once. Group actions are disabled.
+
+## Gaming overlay
+
+Install MangoHud in the environment where your game runs. ZENTOP can edit profiles without it.
+
+1. Open **HUD**. Keep the shared profile name `default` or type a name for one game. To edit an existing profile, select it and click **Load**.
+2. Start with **Minimal** (FPS and frame time), **Gaming** or **Diagnostic**. Select metrics and use the arrows to reorder them. Choose a ZENTOP palette, position, offsets, orientation, font size, opacity, FPS refresh interval and toggle key. The color sample previews the palette.
+3. Click **Save & copy Steam options**. Paste the copied line into the game’s **Properties → Launch Options** in Steam. If you already have launch options, keep a copy and combine them using a single `%command%`. Enable **OpenGL compatibility** only if the game needs `--dlsym`.
+4. Launch the game. You can close ZENTOP. Press **Right Shift + F12** by default to hide or show the overlay. To disable it completely, remove the added launch options before starting the game again.
+
+Profiles live in `~/.config/system-monitor-pp/hud/<name>.conf`. ZENTOP leaves MangoHud’s global configuration alone. Multiple games can use the same profile. For a native OpenGL test outside Steam, save the default profile and run this with `glxgears` installed.
+
+```bash
+MANGOHUD_CONFIGFILE="$HOME/.config/system-monitor-pp/hud/default.conf" mangohud glxgears
+```
+
+Game compatibility, metric order and available sensors vary with the renderer, driver and MangoHud version. Metrics marked with an asterisk need newer MangoHud features. Network readings cover an interface and can include traffic from other applications. GPU memory clock and temperature also enable the VRAM line. The editor offers optional junction temperature, GPU power limit and battery power for [compatible MangoHud builds](https://github.com/flightlessmango/MangoHud/blob/master/data/MangoHud.conf).
 
 ## Install
 

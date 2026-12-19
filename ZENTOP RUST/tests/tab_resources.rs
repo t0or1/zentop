@@ -27,6 +27,9 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
     .unwrap();
     fs::write(proc_root.join("meminfo"), "MemTotal: 1024 kB\nMemFree: 256 kB\nMemAvailable: 256 kB\nSwapTotal: 1024 kB\nSwapFree: 512 kB\n").unwrap();
     fs::write(proc_root.join("net/dev"), "").unwrap();
+    fs::create_dir_all(proc_root.join("pressure")).unwrap();
+    let pressure = proc_root.join("pressure/io");
+    fs::write(&pressure, "some avg10=3.25 avg60=10\nfull avg10=0\n").unwrap();
     let mut sampler = ResourcesSampler::with_roots(&proc_root, &sys_root, 1);
     sampler.sample_cpu();
     sampler.sample_network();
@@ -43,6 +46,14 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
     window.add(tab.widget());
     window.show_all();
     let root_widgets = tab.widget().children();
+    let switcher = root_widgets[0]
+        .downcast_ref::<gtk::StackSwitcher>()
+        .unwrap();
+    assert!(switcher.children()[0].can_focus());
+    window.set_focus_visible(true);
+    assert!(switcher.style_context().has_class("zt-keyboard"));
+    window.set_focus_visible(false);
+    assert!(!switcher.style_context().has_class("zt-keyboard"));
     let stack = root_widgets[1].downcast_ref::<gtk::Stack>().unwrap();
     let child = |name| stack.child_by_name(name).unwrap();
     let general = child("general").downcast::<gtk::ScrolledWindow>().unwrap();
@@ -124,6 +135,22 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
         "2.80 GHz"
     );
 
+    let expander = content
+        .last()
+        .unwrap()
+        .downcast_ref::<gtk::Expander>()
+        .unwrap();
+    let fields = expander
+        .child()
+        .unwrap()
+        .downcast::<gtk::Box>()
+        .unwrap()
+        .children();
+    assert_eq!(row_text(&fields[1]), ["I/O", "—"]);
+    expander.set_expanded(true);
+    tab.refresh();
+    assert_eq!(row_text(&fields[1]), ["I/O", "3.25%"]);
+    fs::write(&pressure, "some avg10=1.05 avg60=10\n").unwrap();
     stack.set_visible_child_name("power");
     assert_eq!(power.children().len(), 1);
     assert!(temps.children().is_empty());
@@ -133,11 +160,25 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
     assert_eq!(ctx.sampler.borrow().mem.percent, 50.0);
     assert_eq!(ctx.sampler.borrow().core_mhz[0], 2100.0);
     assert_eq!(row_text(&content[3])[2], "768.0KB / 1.0MB  ·  75%");
+    assert_eq!(row_text(&fields[1]), ["I/O", "3.25%"]);
     stack.set_visible_child_name("temps");
     assert_eq!(temps.children().len(), 1);
     stack.set_visible_child_name("general");
+    assert_eq!(row_text(&fields[1]), ["I/O", "1.05%"]);
     assert_eq!(clock.label(), "3.10 GHz");
     assert_eq!(row_text(&content[3])[2], "512.0KB / 1.0MB  ·  50%");
+    assert_eq!(row_text(&content[5])[2], "No swap");
+    fs::write(proc_root.join("meminfo"), "").unwrap();
+    tab.refresh();
+    assert_eq!(row_text(&content[3])[2], "-");
+    assert_eq!(row_text(&content[5])[2], "-");
+    fs::write(
+        proc_root.join("meminfo"),
+        "MemTotal: 1024 kB\nMemFree: 256 kB\n",
+    )
+    .unwrap();
+    tab.refresh();
+    assert_eq!(row_text(&content[3])[2], "768.0KB / 1.0MB  ·  75%");
     assert_eq!(row_text(&content[5])[2], "No swap");
     ctx.theme.borrow_mut().upgraded = true;
     ctx.apply_motion_all();

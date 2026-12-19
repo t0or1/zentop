@@ -766,6 +766,7 @@ dependencies = [
  "gtk",
  "libc",
  "libloading",
+ "memchr",
  "pangocairo",
  "rustix",
  "serde_core",

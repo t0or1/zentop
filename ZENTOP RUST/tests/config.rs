@@ -101,3 +101,35 @@ fn starts_empty_for_missing_invalid_or_wrongly_typed_settings() {
     assert_eq!(config.highlight_color("Editor"), None);
     assert!(config.is_pinned("Terminal"));
 }
+
+#[test]
+fn two_preference_handles_preserve_changes_to_other_processes() {
+    let dir = tempdir().unwrap();
+    let mut first = ProcessConfig::in_dir(dir.path());
+    let mut second = ProcessConfig::in_dir(dir.path());
+    first.toggle_pin("Editor");
+    second.set_highlight("Browser", "#AABBCC");
+    let loaded = ProcessConfig::in_dir(dir.path());
+    assert!(loaded.is_pinned("Editor"));
+    assert_eq!(loaded.highlight_color("Browser"), Some("#AABBCC"));
+    first.remove_highlight("Browser");
+    assert_eq!(
+        ProcessConfig::in_dir(dir.path()).highlight_color("Browser"),
+        None
+    );
+}
+#[test]
+fn malformed_highlight_does_not_reach_the_table_or_erase_a_pin() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("process_config.json"),
+        r##"{"Editor":{"pinned":true,"highlight_color":"#ZZZ\u0000"}} "##,
+    )
+    .unwrap();
+    let mut cfg = ProcessConfig::in_dir(dir.path());
+    assert!(cfg.is_pinned("Editor"));
+    assert_eq!(cfg.highlight_color("Editor"), None);
+    cfg.set_highlight("Editor", "#00aaff");
+    cfg.set_highlight("Editor", "oops");
+    assert_eq!(cfg.highlight_color("Editor"), Some("#00aaff"));
+}

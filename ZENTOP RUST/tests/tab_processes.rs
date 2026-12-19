@@ -5,8 +5,11 @@ use gtk::{
 };
 use std::{cell::Cell, rc::Rc};
 use zentop::{
-    config::ProcessConfig, gpu_memory::ProcessGpuMemory, process_scan::ProcessRow,
-    tab_processes::ProcessesTab, util::AppContext,
+    config::{AppConfig, ProcessConfig},
+    gpu_memory::ProcessGpuMemory,
+    process_scan::ProcessRow,
+    tab_processes::ProcessesTab,
+    util::AppContext,
 };
 
 #[test]
@@ -25,7 +28,10 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     config.set_highlight("Pin fixture", "#E0B648");
     ctx.process_config.replace(config);
     let requests = Rc::new(Cell::new(0));
-    let tab = ProcessesTab::new(Rc::new(ctx), {
+    let settings = AppConfig::in_dir(config_dir.path());
+    settings.set_theme("eva01");
+    let ctx = Rc::new(ctx);
+    let tab = ProcessesTab::with_config(ctx.clone(), settings.clone(), {
         let requests = requests.clone();
         move || requests.set(requests.get() + 1)
     });
@@ -37,7 +43,7 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     let combo = bar[0].downcast_ref::<gtk::ComboBoxText>().unwrap();
     let tree = bar[1].downcast_ref::<gtk::ToggleButton>().unwrap();
     let search = bar[2].downcast_ref::<gtk::SearchEntry>().unwrap();
-    let count = bar[3].downcast_ref::<gtk::Label>().unwrap();
+    let count = bar[3].downcast_ref::<gtk::ToggleButton>().unwrap();
     let pause = bar[4].downcast_ref::<gtk::ToggleButton>().unwrap();
     let view = root[1]
         .downcast_ref::<gtk::ScrolledWindow>()
@@ -56,11 +62,30 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
             .count(),
         13
     );
-    let gpu_memory = bar
+    assert!(
+        !bar.iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .any(|b| b.label().as_deref() == Some("GPU MEMORY"))
+    );
+    let menu = bar
         .iter()
-        .filter_map(|widget| widget.downcast_ref::<gtk::ToggleButton>())
-        .find(|button| button.label().as_deref() == Some("GPU MEMORY"))
-        .expect("GPU memory toggle");
+        .find(|w| w.is::<gtk::MenuButton>())
+        .unwrap()
+        .downcast_ref::<gtk::MenuButton>()
+        .unwrap()
+        .popup()
+        .unwrap();
+    let item = |label: &str| {
+        menu.children()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::MenuItem>().ok())
+            .find(|item| item.label().as_deref() == Some(label))
+            .unwrap()
+    };
+    let gpu_check = |name: &str| item(name).downcast::<gtk::CheckMenuItem>().unwrap();
+    let vram = gpu_check("VRAM");
+    let shared = gpu_check("GPU RAM");
+    assert!(!vram.is_active() && !shared.is_active());
     assert!(!tab.gpu_memory_enabled());
     for title in ["VRAM", "GPU RAM"] {
         let column = view
@@ -70,10 +95,10 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
             .expect("GPU memory column");
         assert!(!column.is_visible());
     }
-    assert!(view.column(2).unwrap().is_sort_indicator());
+    assert!(view.column(3).unwrap().is_sort_indicator());
     assert!(view.property::<bool>("fixed-height-mode"));
     assert_eq!(pids(&view), [44, 33, 11, 55, 22]);
-    assert_eq!(count.label(), "5 processes");
+    assert_eq!(count.label().as_deref(), Some("5 processes  ▸"));
     assert_eq!(text(&view, &[0], 14), "#E0B648");
     assert_eq!(text(&view, &[1], 3), "25.0%");
     assert_eq!(text(&view, &[4], 8), "-");
@@ -140,7 +165,46 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
 
     set_search(search, "  bRaVo ");
     assert_eq!(pids(&view), [22]);
-    assert_eq!(count.label(), "5 processes");
+    assert_eq!(count.label().as_deref(), Some("1 match  ▸"));
+    count.set_active(true);
+    assert_eq!(
+        count.label().as_deref(),
+        Some("1 match  ·  CPU 0.1%  ·  Σ RSS 1.0MB")
+    );
+    set_search(search, "USER:bob");
+    assert_eq!(pids(&view), [33, 22]);
+    assert_eq!(
+        count.label().as_deref(),
+        Some("2 matches  ·  CPU 25.1%  ·  Σ RSS 2.0MB")
+    );
+    combo.set_active_id(Some("mine"));
+    assert!(pids(&view).is_empty());
+    assert_eq!(
+        count.label().as_deref(),
+        Some("0 matches  ·  CPU 0.0%  ·  Σ RSS 0B")
+    );
+    combo.set_active_id(Some("all"));
+    let mut updated = rows(19.9);
+    updated[1].mem = 2 * 1024 * 1024;
+    updated[1].cpu = 75.0;
+    tab.apply(updated);
+    assert_eq!(
+        count.label().as_deref(),
+        Some("2 matches  ·  CPU 100.0%  ·  Σ RSS 3.0MB")
+    );
+    tab.apply(rows(19.9));
+    set_search(search, "pid:bad");
+    assert!(pids(&view).is_empty());
+    assert_eq!(
+        count.label().as_deref(),
+        Some("0 matches  ·  CPU 0.0%  ·  Σ RSS 0B")
+    );
+    set_search(search, "22");
+    assert!(pids(&view).is_empty());
+    set_search(search, "pid:22");
+    assert_eq!(pids(&view), [22]);
+    count.set_active(false);
+    set_search(search, "  bRaVo ");
     TreeViewExt::set_cursor(&view, &path(&[0]), None::<&gtk::TreeViewColumn>, false);
     assert_eq!(selected(&view), Some(22));
     let mut filtered = rows(19.9);
@@ -153,20 +217,23 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     tab.apply(filtered);
     assert_eq!(pids(&view), [33]);
     assert_eq!(selected(&view), None);
+    assert_eq!(count.label().as_deref(), Some("1 match  ▸"));
+    tab.apply(Vec::new());
+    assert_eq!(count.label().as_deref(), Some("0 matches  ▸"));
     set_search(search, "");
     tab.apply(rows(19.9));
     TreeViewExt::set_cursor(&view, &path(&[4]), None::<&gtk::TreeViewColumn>, false);
     combo.set_active_id(Some("mine"));
     assert_eq!(pids(&view), [44, 55, 11]);
     assert_eq!(selected(&view), Some(11));
-    assert_eq!(count.label(), "3 processes");
+    assert_eq!(count.label().as_deref(), Some("3 processes  ▸"));
     combo.set_active_id(Some("active"));
     assert_eq!(pids(&view), [44, 22, 11]);
     assert_eq!(selected(&view), Some(11));
     combo.set_active_id(Some("all"));
     assert_eq!(pids(&view), [44, 33, 55, 22, 11]);
     assert_eq!(selected(&view), Some(11));
-    assert_eq!(count.label(), "5 processes");
+    assert_eq!(count.label().as_deref(), Some("5 processes  ▸"));
     assert_eq!(requests.get(), before_controls);
 
     let before_pause = requests.get();
@@ -200,14 +267,30 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     TreeViewExt::set_cursor(&view, &path(&[0]), None::<&gtk::TreeViewColumn>, false);
     assert_eq!(selected(&view), Some(22));
     tree.set_active(true);
-    assert!(!search.is_sensitive());
-    assert_eq!(search.text(), "");
+    assert!(search.is_sensitive());
+    assert_eq!(search.text(), "  bRaVo ");
     assert_eq!(pids(&view), [44, 33, 55, 11]);
     assert_eq!(number(&view, &[3, 0], 0), 22);
     assert_eq!(selected(&view), Some(22));
     assert_eq!(requests.get(), before_pause + 1);
     let branch = path(&[3]);
     assert!(view.row_expanded(&branch));
+    assert!(view.collapse_row(&branch));
+    set_search(search, "pid:22");
+    assert_eq!(selected(&view), Some(22));
+    assert!(view.row_expanded(&branch));
+    set_search(search, "user:bob");
+    assert_eq!(selected(&view), Some(33));
+    search.emit_activate();
+    assert_eq!(selected(&view), Some(22));
+    count.set_active(true);
+    assert_eq!(
+        count.label().as_deref(),
+        Some("2 matches  ·  CPU 25.1%  ·  Σ RSS 2.0MB")
+    );
+    count.set_active(false);
+    search.emit_stop_search();
+    assert!(search.text().is_empty());
     let store = view
         .model()
         .unwrap()
@@ -295,7 +378,11 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     tab.apply(rows(19.9));
     verify_context_menu(&view, &window);
     let before_gpu = requests.get();
-    gpu_memory.set_active(true);
+    vram.set_active(true);
+    assert!(tab.gpu_memory_enabled());
+    assert!(!shared.is_active());
+    assert!(!view.column(7).unwrap().is_visible());
+    shared.set_active(true);
     assert!(tab.gpu_memory_enabled());
     assert_eq!(requests.get(), before_gpu + 1);
     for title in ["VRAM", "GPU RAM"] {
@@ -335,17 +422,209 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     column("GPU RAM").clicked();
     assert_eq!(pids(&view), [44, 22, 11, 33, 55]);
     assert_eq!(requests.get(), before_gpu + 1);
-    gpu_memory.set_active(false);
+    vram.set_active(false);
+    assert!(tab.gpu_memory_enabled());
+    assert!(column("GPU RAM").is_sort_indicator());
+    let restored = ProcessesTab::with_config(ctx.clone(), settings.clone(), || {
+        panic!("unexpected scan during construction")
+    });
+    assert!(restored.gpu_memory_enabled());
+    let restored_view = restored.widget().children()[1]
+        .downcast_ref::<gtk::ScrolledWindow>()
+        .unwrap()
+        .child()
+        .and_downcast::<gtk::TreeView>()
+        .unwrap();
+    assert!(!restored_view.column(6).unwrap().is_visible());
+    assert!(restored_view.column(7).unwrap().is_visible());
+    assert!(restored_view.column(7).unwrap().is_sort_indicator());
+    shared.set_active(false);
     assert!(!tab.gpu_memory_enabled());
-    assert!(view.column(2).unwrap().is_sort_indicator());
+    assert!(view.column(3).unwrap().is_sort_indicator());
     assert!(!column("VRAM").is_visible() && !column("GPU RAM").is_visible());
     pause.set_active(true);
     let before_paused_gpu = requests.get();
-    gpu_memory.set_active(true);
+    shared.set_active(true);
     assert_eq!(requests.get(), before_paused_gpu);
     assert_eq!(gpu_values(33), ["1.0GB", "-"]);
     pause.set_active(false);
     assert_eq!(requests.get(), before_paused_gpu + 1);
+    shared.set_active(false);
+    pause.set_active(true);
+    let old_requests = requests.get();
+    item("PID").emit_activate();
+    item("USER").emit_activate();
+    assert!(column("PID").is_visible());
+    assert!(!column("USER").is_visible());
+    view.move_column_after(&column("PID"), Some(&column("USER")));
+    column("PID").clicked();
+    assert_eq!(pids(&view), [44, 55, 33, 22, 11]);
+    column("PID").clicked();
+    assert_eq!(pids(&view), [44, 11, 22, 33, 55]);
+    let n = ctx
+        .sampler
+        .borrow()
+        .cpu_cores
+        .iter()
+        .filter(|c| c.is_finite())
+        .count()
+        .max(1);
+    item("CPU as % of system").emit_activate();
+    assert!(column("CPU SYS").is_visible());
+    let expected = format!("{:.1}%", 19.9 / n as f64);
+    assert_eq!(text(&view, &[1], 3), expected);
+    set_search(search, "pid:11");
+    count.set_active(true);
+    assert!(
+        count
+            .label()
+            .unwrap()
+            .contains(&format!("CPU SYS {expected}"))
+    );
+    set_search(search, "");
+    assert_eq!(settings.get_theme(), "eva01");
+    assert_eq!(requests.get(), old_requests);
+    let reloaded = ProcessesTab::with_config(ctx, settings, || panic!("unexpected request"));
+    let view2 = reloaded.widget().children()[1]
+        .downcast_ref::<gtk::ScrolledWindow>()
+        .unwrap()
+        .child()
+        .unwrap()
+        .downcast::<gtk::TreeView>()
+        .unwrap();
+    assert_eq!(view2.column(2).unwrap().title().as_deref(), Some("PID"));
+    assert!(view2.column(2).unwrap().is_sort_indicator());
+    assert_eq!(
+        view2.column(2).unwrap().sort_order(),
+        gtk::SortType::Ascending
+    );
+    assert!(!view2.column(1).unwrap().is_visible());
+    assert!(!reloaded.gpu_memory_enabled());
+    reloaded.apply(rows(19.9));
+    assert_eq!(pids(&view2), [44, 11, 22, 33, 55]);
+    assert_eq!(text(&view2, &[1], 3), expected);
+    vram.set_active(true);
+    shared.set_active(true);
+    item("Reset columns and sort").emit_activate();
+    assert!(!tab.gpu_memory_enabled());
+    assert!(!column("VRAM").is_visible() && !column("GPU RAM").is_visible());
+    assert!(column("USER").is_visible());
+    assert!(!column("PID").is_visible());
+    assert!(view.column(3).unwrap().is_sort_indicator());
+    assert_eq!(text(&view, &[2], 3), "19.9%");
+    assert_eq!(requests.get(), old_requests);
+    let bars = item("Usage bars on sorted CPU or memory");
+    bars.emit_activate();
+    assert_eq!(number(&view, &[1], 18) >> 8, 3);
+    column("MEMORY").clicked();
+    assert_eq!(number(&view, &[1], 18) >> 8, 0);
+    assert_eq!(number(&view, &[1], 19) >> 8, 1);
+    bars.emit_activate();
+    assert_eq!(number(&view, &[1], 19) >> 8, 0);
+    let history = bar
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::ToggleButton>())
+        .find(|b| b.label().as_deref() == Some("HISTORY"))
+        .unwrap();
+    assert!(!root[2].is_visible());
+    history.set_active(true);
+    assert!(root[2].is_visible());
+    pause.set_active(false);
+    set_search(search, "pid:11");
+    tab.apply(rows(19.9));
+    let panel = root[2].downcast_ref::<gtk::Box>().unwrap().children();
+    let detail = panel[1].downcast_ref::<gtk::Label>().unwrap();
+    assert!(detail.text().contains("Zebra  #33"));
+    assert!(detail.text().contains("Alpha  #11"));
+    let mut replaced = rows(19.9);
+    replaced[2].start_ticks += 1;
+    tab.apply(replaced);
+    assert!(detail.text().contains("(ended)"));
+    history.set_active(false);
+    assert!(!root[2].is_visible());
+    set_search(search, "");
+    tree.set_active(true);
+    let mut pair = rows(1.);
+    pair.truncate(2);
+    tab.apply(pair.clone());
+    assert!(view.expand_row(&path(&[0]), false));
+    tab.apply(Vec::new());
+    pair[0].start_ticks = 200;
+    tab.apply(pair);
+    assert_eq!(number(&view, &[0], 0), 11);
+    assert!(!view.row_expanded(&path(&[0])));
+    // A non-atomic sample can contain a parent cycle. No process may disappear.
+    let mut cyclic = rows(1.);
+    cyclic[0].ppid = 22;
+    cyclic[2].ppid = 22;
+    tab.apply(cyclic);
+    let mut all = Vec::new();
+    view.model().unwrap().foreach(|model, _, iter| {
+        all.push(model.value(iter, 0).get::<i32>().unwrap());
+        false
+    });
+    all.sort_unstable();
+    assert_eq!(all, [11, 22, 33, 44, 55]);
+    tab.apply(rows(1.));
+    assert_eq!(pids(&view).len(), 4);
+    // One CPU change moves a row across the whole filtered list. Keep
+    // the cursor on the same process, including on the trip back.
+    tree.set_active(false);
+    column("CPU").clicked();
+    let template = rows(0.).remove(0);
+    let mut batch: Vec<_> = (0..32)
+        .map(|i| ProcessRow {
+            pid: 100 + i,
+            cpu: f64::from(i),
+            user: if i % 2 == 0 { "alice" } else { "bob" }.into(),
+            ..template.clone()
+        })
+        .collect();
+    tab.apply(batch.clone());
+    set_search(search, "user:alice");
+    let initial = pids(&view);
+    assert_eq!(initial.len(), 16);
+    let last = initial[15];
+    TreeViewExt::set_cursor(&view, &path(&[15]), None::<&gtk::TreeViewColumn>, false);
+    let index = (last - 100) as usize;
+    let saved = batch[index].cpu;
+    batch[index].cpu = if saved == 0. { 99. } else { -1. };
+    writes.set(0);
+    tab.apply(batch.clone());
+    let mut expected = initial.clone();
+    expected.rotate_right(1);
+    assert_eq!(pids(&view), expected);
+    assert_eq!(writes.get(), 1);
+    assert_eq!(selected(&view), Some(last));
+    assert_eq!(TreeViewExt::cursor(&view).0, Some(path(&[0])));
+    batch[index].cpu = saved;
+    batch.reverse();
+    tab.apply(batch.clone());
+    assert_eq!(pids(&view), initial);
+    assert_eq!(writes.get(), 2);
+    assert_eq!(selected(&view), Some(last));
+    assert_eq!(TreeViewExt::cursor(&view).0, Some(path(&[15])));
+    // One exit and one arrival shift the entire list. Input order may
+    // change at the same time, and the current filter stays in effect.
+    let first = initial[0];
+    let entering = ProcessRow {
+        pid: 900,
+        cpu: if last == 100 { -2. } else { 100. },
+        ..template.clone()
+    };
+    batch.retain(|row| row.pid != first);
+    batch.push(entering);
+    batch.rotate_left(7);
+    writes.set(0);
+    tab.apply(batch.clone());
+    let mut expected = initial[1..].to_vec();
+    expected.push(900);
+    assert_eq!(pids(&view), expected);
+    assert_eq!(selected(&view), Some(last));
+    assert_eq!(writes.get(), 1);
+    batch.retain(|row| row.pid != last);
+    tab.apply(batch);
+    assert_eq!(selected(&view), None);
     // SAFETY: the local window and its children are not used after destruction.
     unsafe { window.destroy() };
 }

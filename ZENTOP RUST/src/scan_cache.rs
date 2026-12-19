@@ -3,6 +3,7 @@ use crate::{
     filesystems_data::{Partition, ScanEntry},
 };
 use gtk::glib::{DateTime, user_cache_dir};
+use serde_core::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_core::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -58,13 +59,28 @@ impl ScanCache {
         let Ok(bytes) = fs::read(&cache.path) else {
             return cache;
         };
+        // The writer uses fixed, signed triples. Older caches can also
+        // contain unsigned sizes, extra fields or individual malformed rows.
+        // Fall back to the tolerant decoder only if the typed read fails.
+        let mut decoder = serde_json::Deserializer::from_slice(&bytes);
+        if let Ok(file) = decoder.deserialize_map(CacheReader)
+            && decoder.end().is_ok()
+        {
+            cache.last = last_path(&file.fields);
+            for (mount, disk) in file.scans {
+                cache.insert_scan(mount.into(), disk.scan);
+            }
+            for disk in file.raw_scans {
+                if let Some(mount) = disk.mount {
+                    cache.insert_scan(mount, disk.scan);
+                }
+            }
+            return cache;
+        }
         let Ok(mut root) = serde_json::from_slice::<Value>(&bytes) else {
             return cache;
         };
-        cache.last = root["last"]
-            .as_str()
-            .map(PathBuf::from)
-            .or_else(|| decode_raw_path(&root["last_bytes"]));
+        cache.last = last_path(&root);
         if let Some(scans) = root.get_mut("scans").and_then(Value::as_object_mut) {
             for (mount, scan) in scans {
                 if let Some(scan) = decode_scan(scan) {
@@ -230,6 +246,82 @@ impl ScanCache {
     }
 }
 
+fn last_path(root: &Value) -> Option<PathBuf> {
+    root["last"]
+        .as_str()
+        .map(PathBuf::from)
+        .or_else(|| decode_raw_path(&root["last_bytes"]))
+}
+
+// Keep the small metadata objects flexible, but deserialize the potentially
+// tens of thousands of entries without constructing a JSON tree for them.
+#[derive(Default)]
+struct CacheFile {
+    fields: Value,
+    scans: BTreeMap<String, Disk>,
+    raw_scans: Vec<Disk>,
+}
+
+struct CacheReader;
+impl<'de> Visitor<'de> for CacheReader {
+    type Value = CacheFile;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a scan cache")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CacheFile, A::Error> {
+        let mut file = CacheFile::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "scans" => file.scans = map.next_value()?,
+                "raw_scans" => file.raw_scans = map.next_value()?,
+                _ => file.fields[key] = map.next_value()?,
+            }
+        }
+        Ok(file)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScanEntry {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let (name, size, dir) = <(String, i64, bool)>::deserialize(decoder)?;
+        Ok(ScanEntry::new(name, size as u64, dir))
+    }
+}
+
+struct Disk {
+    mount: Option<PathBuf>,
+    scan: CachedScan,
+}
+impl<'de> Deserialize<'de> for Disk {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct DiskReader;
+        impl<'de> Visitor<'de> for DiskReader {
+            type Value = Disk;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a disk scan")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Disk, A::Error> {
+                let mut fields = Value::Null;
+                let mut rows = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "entries" {
+                        rows = Some(map.next_value::<Vec<ScanEntry>>()?);
+                    } else {
+                        fields[key] = map.next_value()?;
+                    }
+                }
+                let entries =
+                    rows.ok_or_else(|| serde_core::de::Error::missing_field("entries"))?;
+                Ok(Disk {
+                    scan: scan_with_entries(&fields, entries),
+                    mount: decode_raw_path(&fields["mount_bytes"]),
+                })
+            }
+        }
+        decoder.deserialize_map(DiskReader)
+    }
+}
+
 fn decode_raw_path(value: &Value) -> Option<PathBuf> {
     let bytes = value
         .as_array()?
@@ -246,11 +338,15 @@ fn decode_scan(scan: &mut Value) -> Option<CachedScan> {
         .iter_mut()
         .filter_map(decode_entry)
         .collect();
+    Some(scan_with_entries(scan, entries))
+}
+
+fn scan_with_entries(scan: &Value, entries: Vec<ScanEntry>) -> CachedScan {
     let item_count = scan["item_count"]
         .as_u64()
         .and_then(|count| usize::try_from(count).ok())
         .filter(|&count| count >= entries.len());
-    Some(CachedScan {
+    CachedScan {
         scanned_at: scan["scanned_at"].as_i64().unwrap_or_default(),
         seconds: scan["seconds"].as_f64().unwrap_or_default(),
         used_then: byte_count(&scan["used"]).unwrap_or_default(),
@@ -259,7 +355,7 @@ fn decode_scan(scan: &mut Value) -> Option<CachedScan> {
         item_count,
         filesystem: decode_raw_path(&scan["device_bytes"])
             .zip(scan["fstype"].as_str().map(str::to_owned)),
-    })
+    }
 }
 
 fn decode_entry(value: &mut Value) -> Option<ScanEntry> {

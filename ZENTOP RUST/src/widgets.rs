@@ -12,7 +12,7 @@ pub struct Legend {
 }
 
 struct LegendRow {
-    widget: gtk::Box,
+    widget: gtk::Widget,
     name: gtk::Label,
     value: gtk::Label,
     chip: ColorChip,
@@ -20,6 +20,14 @@ struct LegendRow {
 
 impl Legend {
     pub fn new(ctx: &AppContext, count: usize) -> Self {
+        Self::build(ctx, count, None)
+    }
+
+    pub(crate) fn build(
+        ctx: &AppContext,
+        count: usize,
+        on_click: Option<Rc<dyn Fn(usize)>>,
+    ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let mut rows = Vec::with_capacity(count);
         for i in 0..count {
@@ -33,6 +41,15 @@ impl Legend {
             row.pack_start(chip.widget(), false, false, 0);
             row.pack_start(&name, true, true, 0);
             row.pack_start(&value, false, false, 0);
+            let row: gtk::Widget = if let Some(jump) = on_click.clone() {
+                let button = gtk::Button::new();
+                button.style_context().add_class("zt-icon-btn");
+                button.add(&row);
+                button.connect_clicked(move |_| jump(i));
+                button.upcast()
+            } else {
+                row.upcast()
+            };
             row.show_all();
             row.set_no_show_all(true);
             row.hide();
@@ -57,6 +74,9 @@ impl Legend {
         let total = if total <= 0.0 { 1.0 } else { total };
         for (i, row) in self.rows.iter().enumerate() {
             if let Some(slice) = slices.get(i) {
+                if row.widget.is::<gtk::Button>() {
+                    row.widget.set_sensitive(!slice.other);
+                }
                 row.chip.set_role(Slice::role_for(slices, i));
                 ui::set_text(&row.name, &slice.label);
                 let value = if as_bytes {

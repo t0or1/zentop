@@ -1,7 +1,7 @@
 use crate::{
     filesystems_data::{self, Partition, PartitionReader, ScanEntry, ScanReport},
     graphs::{PieGraph, Slice, TreemapGraph},
-    scan_cache::ScanCache,
+    scan_cache::{CachedScan, ScanCache},
     table_text::TableText,
     util::{AppContext, fmt, ui},
     widgets::Legend,
@@ -48,6 +48,7 @@ struct Inner {
     partitions: RefCell<Vec<Partition>>,
     cache: RefCell<ScanCache>,
     restored: Cell<bool>,
+    showing_cache: Cell<bool>,
     refreshing: Cell<bool>,
     active_scan: RefCell<Option<ActiveScan>>,
 }
@@ -133,6 +134,7 @@ impl FilesystemsTab {
             partitions: RefCell::default(),
             cache: RefCell::new(cache),
             restored: Cell::default(),
+            showing_cache: Cell::default(),
             refreshing: Cell::default(),
             active_scan: RefCell::default(),
         });
@@ -318,6 +320,11 @@ impl Inner {
         };
         if selection_changed {
             self.on_selection_changed();
+        } else if self.showing_cache.get()
+            && let Some(part) = selected_after
+            && let Some(cached) = self.cache.borrow().get_for_partition(&part)
+        {
+            self.show_cached_status(&part, cached);
         }
     }
 
@@ -366,6 +373,7 @@ impl Inner {
         if self.refreshing.get() {
             return;
         }
+        self.showing_cache.set(false);
         let Some(part) = self.selected_partition() else {
             self.show_entries(&[], 0);
             self.status.set_label(SELECT_DISK);
@@ -393,11 +401,17 @@ impl Inner {
             ));
             return;
         };
+        self.showing_cache.set(true);
+        self.show_cached_status(&part, cached);
+    }
+
+    fn show_cached_status(&self, part: &Partition, cached: &CachedScan) {
+        let mountpoint = part.mountpoint.display();
         let age = ScanCache::age(cached.scanned_at);
         let seconds = fmt::one_decimal(cached.seconds, "s");
         let mut text = format!(
             "{mountpoint}: {}, analysed {age} (took {seconds}).",
-            items(count),
+            items(cached.item_count()),
         );
         if !cached.saved {
             text.push_str(" Could not save the analysis.");
@@ -414,7 +428,7 @@ impl Inner {
                 " Usage changed by {sign}{usage} since; analyse again for current sizes."
             ));
         }
-        self.status.set_label(&text);
+        ui::set_text(&self.status, &text);
     }
 
     fn show_entries(&self, entries: &[ScanEntry], item_count: usize) {
@@ -493,6 +507,7 @@ impl Inner {
     }
 
     fn show_scanning(&self, path: &Path) {
+        self.showing_cache.set(false);
         self.status.set_label(&format!(
             "Scanning {}... this can take a while on a big disk.",
             path.display()
@@ -546,7 +561,12 @@ impl Inner {
                 &report.entries,
                 elapsed,
             ) {
-                Ok(()) => "Saved for next time.".into(),
+                Ok(()) => {
+                    if selected {
+                        self.showing_cache.set(true);
+                    }
+                    "Saved for next time.".into()
+                }
                 Err(error) => format!("Could not save the analysis: {error}."),
             };
             format!(

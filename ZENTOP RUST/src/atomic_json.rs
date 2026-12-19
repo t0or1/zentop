@@ -6,11 +6,11 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub(crate) fn write(
+pub(crate) fn write<E: Into<io::Error>>(
     path: &Path,
     directory_mode: u32,
     buffer_size: usize,
-    encode: impl FnOnce(&mut BufWriter<&mut File>) -> serde_json::Result<()>,
+    encode: impl FnOnce(&mut BufWriter<&mut File>) -> Result<(), E>,
 ) -> io::Result<()> {
     let parent = path
         .parent()
@@ -23,7 +23,7 @@ pub(crate) fn write(
     let mut temp = NamedTempFile::new_in(parent)?;
     {
         let mut writer = BufWriter::with_capacity(buffer_size, temp.as_file_mut());
-        encode(&mut writer)?;
+        encode(&mut writer).map_err(Into::into)?;
         writer.flush()?;
     }
     temp.persist(path)?;

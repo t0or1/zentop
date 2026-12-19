@@ -1,3 +1,6 @@
+mod compact;
+mod credits;
+mod hud;
 use crate::{
     config::AppConfig,
     process_feed::ProcessFeed,
@@ -75,6 +78,7 @@ struct WindowState {
     css: RefCell<gtk::CssProvider>,
     screen: gdk::Screen,
     theme_id: RefCell<String>,
+    compact: compact::Compact,
     hdr_cpu: gtk::Label,
     hdr_mem: gtk::Label,
     hdr_hot: Cell<bool>,
@@ -82,6 +86,7 @@ struct WindowState {
     processes: ProcessesTab,
     resources: OnceCell<ResourcesTab>,
     pie: OnceCell<PieTab>,
+    jump: Cell<Option<(i32, i64)>>,
     filesystems: OnceCell<FilesystemsTab>,
     themes: OnceCell<ThemesTab>,
     active: Cell<Page>,
@@ -127,7 +132,7 @@ impl ZentopWindow {
 
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             header.style_context().add_class("zt-header");
-            let title = ui::label("ZENTOP", "title-label", 0.0);
+            let title = credits::logo();
             title.set_margin_end(28);
             header.pack_start(&title, false, false, 0);
             let stack = gtk::Stack::new();
@@ -139,10 +144,30 @@ impl ZentopWindow {
             header.pack_start(&switcher, false, false, 0);
             let hdr_mem = header_stat(&header, "MEM", &ctx);
             let hdr_cpu = header_stat(&header, "CPU", &ctx);
+            let compact_button = gtk::Button::with_label("COMPACT");
+            compact_button.style_context().add_class("zt-icon-btn");
+            compact_button.set_tooltip_text(Some("Show just global CPU and RAM"));
+            let target = weak.clone();
+            compact_button.connect_clicked(move |_| {
+                if let Some(state) = target.upgrade() {
+                    state.toggle_compact()
+                }
+            });
+            header.pack_end(&compact_button, false, false, 0);
+            let hud = gtk::Button::with_label("HUD");
+            hud.style_context().add_class("zt-icon-btn");
+            hud.set_tooltip_text(Some("Configure an optional MangoHud gaming overlay"));
+            let target = weak.clone();
+            hud.connect_clicked(move |_| {
+                if let Some(state) = target.upgrade() {
+                    state.show_hud()
+                }
+            });
+            header.pack_end(&hud, false, false, 0);
             root.pack_start(&header, false, false, 0);
 
             let refresh_target = weak.clone();
-            let processes = ProcessesTab::new(ctx.clone(), move || {
+            let processes = ProcessesTab::with_config(ctx.clone(), config.clone(), move || {
                 if let Some(state) = refresh_target.upgrade() {
                     state.request_processes();
                 }
@@ -154,6 +179,12 @@ impl ZentopWindow {
             }
             switcher.set_homogeneous(false);
             root.pack_start(&stack, true, true, 0);
+            let target = weak.clone();
+            let compact = compact::Compact::new(&ctx, &root, header, move || {
+                if let Some(state) = target.upgrade() {
+                    state.toggle_compact()
+                }
+            });
             root.show_all();
 
             let rows_target = weak.clone();
@@ -169,6 +200,7 @@ impl ZentopWindow {
                 css: RefCell::new(css),
                 screen,
                 theme_id: RefCell::new(id.to_owned()),
+                compact,
                 hdr_cpu,
                 hdr_mem,
                 hdr_hot: Cell::default(),
@@ -176,6 +208,7 @@ impl ZentopWindow {
                 processes,
                 resources: OnceCell::new(),
                 pie: OnceCell::new(),
+                jump: Cell::default(),
                 filesystems: OnceCell::new(),
                 themes: OnceCell::new(),
                 active: Cell::new(Page::Processes),
@@ -214,6 +247,9 @@ impl WindowState {
                     .as_deref()
                     .and_then(Page::from_name)
             {
+                if page != Page::Processes {
+                    state.jump.take();
+                }
                 state.active.set(page);
                 state.ensure_tab(page);
                 state.refresh_now();
@@ -260,9 +296,25 @@ impl WindowState {
                     })
                 })
                 .widget(),
-            Page::Pie if self.pie.get().is_none() => {
-                self.pie.get_or_init(|| PieTab::new(&self.ctx)).widget()
-            }
+            Page::Pie if self.pie.get().is_none() => self
+                .pie
+                .get_or_init(|| {
+                    let target = Rc::downgrade(self);
+                    PieTab::with_jump(&self.ctx, move |id| {
+                        let Some(state) = target.upgrade() else {
+                            return;
+                        };
+                        if state.processes.paused() {
+                            state.ctx.show_error(
+                                "Resume the Processes table before following a live process.",
+                            );
+                            return;
+                        }
+                        state.jump.set(Some(id));
+                        state.stack.set_visible_child_name(Page::Processes.name());
+                    })
+                })
+                .widget(),
             Page::Filesystems if self.filesystems.get().is_none() => self
                 .filesystems
                 .get_or_init(|| FilesystemsTab::new(self.ctx.clone()))
@@ -318,6 +370,7 @@ impl WindowState {
             return;
         }
         if minimised {
+            self.processes.interrupt_history();
             self.stop_timer();
         } else {
             self.refresh_now();
@@ -328,10 +381,11 @@ impl WindowState {
     fn tick(self: &Rc<Self>) {
         let ticks = self.ticks.get().wrapping_add(1);
         self.ticks.set(ticks);
-        let sampled = self
-            .active
-            .get()
-            .refresh_due(ticks, self.processes.paused())
+        let sampled = !self.compact.active()
+            && self
+                .active
+                .get()
+                .refresh_due(ticks, self.processes.paused())
             && self.refresh_now();
         if ticks.is_multiple_of(2) {
             self.refresh_header(sampled);
@@ -340,6 +394,9 @@ impl WindowState {
 
     /// Refresh the visible page and report whether it sampled CPU and memory.
     fn refresh_now(self: &Rc<Self>) -> bool {
+        if self.compact.active() || self.minimised.get() {
+            return false;
+        }
         match self.active.get() {
             Page::Resources => return self.resources.get().is_some_and(ResourcesTab::refresh),
             Page::Processes | Page::Pie => self.request_processes(),
@@ -354,6 +411,9 @@ impl WindowState {
     }
 
     fn request_processes(self: &Rc<Self>) {
+        if self.compact.active() || self.minimised.get() || self.closed.get() {
+            return;
+        }
         match self.active.get() {
             Page::Processes if !self.processes.paused() => {
                 self.feed
@@ -378,12 +438,17 @@ impl WindowState {
     }
 
     fn request_gpu(self: &Rc<Self>) {
-        if self.active.get() != Page::Resources || self.minimised.get() || self.closed.get() {
+        if self.compact.active()
+            || self.active.get() != Page::Resources
+            || self.minimised.get()
+            || self.closed.get()
+        {
             return;
         }
         let target = Rc::downgrade(self);
         self.feed.borrow_mut().request_gpu(move |devices| {
             if let Some(state) = target.upgrade()
+                && !state.compact.active()
                 && state.active.get() == Page::Resources
                 && !state.minimised.get()
                 && let Some(resources) = state.resources.get()
@@ -395,11 +460,22 @@ impl WindowState {
     }
 
     fn on_rows(&self, rows: Vec<ProcessRow>) {
+        if self.compact.active() || self.minimised.get() || self.closed.get() {
+            return;
+        }
         match self.active.get() {
-            Page::Processes if !self.processes.paused() => self.processes.apply(rows),
+            Page::Processes if !self.processes.paused() => {
+                self.processes.apply(rows);
+                if let Some(id) = self.jump.take()
+                    && !self.processes.reveal(id)
+                {
+                    self.ctx
+                        .show_error("The selected process has ended or is no longer visible.");
+                }
+            }
             Page::Pie => {
                 if let Some(pie) = self.pie.get() {
-                    pie.apply(&rows);
+                    pie.apply_owned(rows);
                 }
             }
             _ => {}
@@ -415,15 +491,32 @@ impl WindowState {
             }
             (sampler.cpu_total, sampler.mem)
         };
-        ui::set_text(&self.hdr_cpu, &format!("{cpu:.0}%"));
-        ui::set_text(
-            &self.hdr_mem,
-            &format!(
-                "{} / {}",
-                fmt::bytes(mem.used as i64),
-                fmt::bytes(mem.total as i64)
-            ),
-        );
+        if cpu.is_finite() {
+            ui::set_text(&self.hdr_cpu, &format!("{cpu:.0}%"));
+        } else {
+            ui::set_text(&self.hdr_cpu, "-");
+        }
+        let ram = if mem.total == 0 {
+            ui::set_text(&self.hdr_mem, "-");
+            f64::NAN
+        } else {
+            ui::set_text(
+                &self.hdr_mem,
+                &format!(
+                    "{} / {}",
+                    fmt::bytes(mem.used as i64),
+                    fmt::bytes(mem.total as i64)
+                ),
+            );
+            mem.percent / 100.0
+        };
+        if self.compact.active() {
+            self.compact.push(
+                &self.hdr_cpu.text(),
+                &self.hdr_mem.text(),
+                [cpu / 100.0, ram],
+            );
+        }
         let hot = cpu >= 80.0;
         if self.hdr_hot.replace(hot) != hot {
             let style = self.hdr_cpu.style_context();

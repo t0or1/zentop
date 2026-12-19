@@ -274,6 +274,29 @@ impl AppContext {
         self.window.upgrade()
     }
 
+    pub(crate) fn subtabs(&self, stack: &gtk::Stack) -> gtk::StackSwitcher {
+        let switcher = gtk::StackSwitcher::new();
+        switcher.set_stack(Some(stack));
+        switcher.set_homogeneous(false);
+        switcher.style_context().add_class("zt-subtabs");
+        if let Some(window) = self.window() {
+            let weak = switcher.downgrade();
+            let sync_focus = move |window: &gtk::Window| {
+                if let Some(tabs) = weak.upgrade() {
+                    let style = tabs.style_context();
+                    if window.gets_focus_visible() {
+                        style.add_class("zt-keyboard");
+                    } else {
+                        style.remove_class("zt-keyboard");
+                    }
+                }
+            };
+            sync_focus(&window);
+            window.connect_focus_visible_notify(sync_focus);
+        }
+        switcher
+    }
+
     pub fn add_stack(&self, stack: &gtk::Stack) {
         let mut stacks = self.stacks.borrow_mut();
         let top = stacks.is_empty();

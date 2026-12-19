@@ -1,3 +1,4 @@
+mod pressure;
 use crate::{
     gpu_memory::GpuDeviceMemory,
     graphs::HistoryGraph,
@@ -52,10 +53,8 @@ impl ResourcesTab {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let pages = gtk::Stack::new();
         ctx.add_stack(&pages);
-        let switcher = gtk::StackSwitcher::new();
-        switcher.set_stack(Some(&pages));
+        let switcher = ctx.subtabs(&pages);
         switcher.set_halign(gtk::Align::Start);
-        switcher.style_context().add_class("zt-subtabs");
         ui::margins(&switcher, 20, 20, 12, 0);
         root.pack_start(&switcher, false, false, 0);
 
@@ -76,7 +75,6 @@ impl ResourcesTab {
             "gpu",
             "GPU MEMORY",
         );
-        switcher.set_homogeneous(false);
         root.pack_start(&pages, true, true, 0);
         let inner = Rc::new(ResourcesInner {
             root,
@@ -188,9 +186,8 @@ impl ResourcesInner {
                 page.rebuild();
             }
         }
-        if kind == SensorKind::Power || switching || ticks.is_multiple_of(2) {
-            sensors.pages[index].as_ref().unwrap().refresh();
-        }
+        // Both sensor charts have one slot per second, just like the page timer.
+        sensors.pages[index].as_ref().unwrap().refresh();
     }
 }
 
@@ -198,6 +195,7 @@ struct GeneralPage {
     widget: gtk::ScrolledWindow,
     ctx: Rc<AppContext>,
     hardware: HwInfo,
+    pressure: Option<pressure::Pressure>,
     cpu_graph: HistoryGraph,
     mem_graph: HistoryGraph,
     net_graph: HistoryGraph,
@@ -270,10 +268,12 @@ impl GeneralPage {
         let net_graph = HistoryGraph::new(ctx.theme.clone(), ["g-rx", "g-tx"], 1.0, true, 120);
         net_graph.set_scale_text(fmt::rate);
         content.pack_start(net_graph.widget(), false, false, 0);
+        let pressure = pressure::Pressure::new(&content, &ctx.sampler.borrow().pressure_dir());
         Self {
             widget,
             ctx,
             hardware,
+            pressure,
             cpu_graph,
             mem_graph,
             net_graph,
@@ -303,19 +303,24 @@ impl GeneralPage {
         sampler.sample_cpu();
         let mem = sampler.sample_memory();
         sampler.sample_network();
-        let swap = if mem.swap_total > 0 {
-            mem.swap_percent
+        let second = gtk::glib::monotonic_time() / 1_000_000;
+        self.cpu_graph.push_second(&[sampler.cpu_total], second);
+        let memory = if mem.total == 0 {
+            [f64::NAN; 2]
         } else {
-            0.0
+            [mem.percent, mem.swap_percent]
         };
-        self.cpu_graph.push(&[sampler.cpu_total]);
-        self.mem_graph.push(&[mem.percent, swap]);
-        self.net_graph.push(&[sampler.rx_rate, sampler.tx_rate]);
+        self.mem_graph.push_second(&memory, second);
+        self.net_graph
+            .push_second(&[sampler.rx_rate, sampler.tx_rate], second);
 
         // The header and histories keep sampling while a sensor page is
         // visible. Frequencies, descriptions and labels are only for General.
         if !visible {
             return;
+        }
+        if let Some(pressure) = &self.pressure {
+            pressure.refresh();
         }
         if self.descriptions_due.replace(false) {
             set_description(&self.swap_desc, &self.hardware.swap_summary());
@@ -345,17 +350,23 @@ impl GeneralPage {
                 }
             }
         }
-        ui::set_text(&self.cpu_value, &fmt::decimal(sampler.cpu_total, 0, "%"));
+        if sampler.cpu_total.is_finite() {
+            ui::set_text(&self.cpu_value, &fmt::decimal(sampler.cpu_total, 0, "%"));
+        } else {
+            ui::set_text(&self.cpu_value, "-");
+        }
         self.ram_bar.set_value(mem.percent / 100.0);
         ui::set_text(
             &self.mem_value,
             &memory_text(mem.used, mem.total, mem.percent),
         );
-        self.swap_bar.set_value(swap / 100.0);
-        if mem.swap_total > 0 {
+        self.swap_bar.set_value(mem.swap_percent / 100.0);
+        if mem.total == 0 {
+            ui::set_text(&self.swap_value, "-");
+        } else if mem.swap_total > 0 {
             ui::set_text(
                 &self.swap_value,
-                &memory_text(mem.swap_used, mem.swap_total, swap),
+                &memory_text(mem.swap_used, mem.swap_total, mem.swap_percent),
             );
         } else {
             ui::set_text(&self.swap_value, "No swap");
@@ -434,6 +445,9 @@ fn format_mhz(mhz: f64) -> String {
 }
 
 fn memory_text(used: u64, total: u64, percent: f64) -> String {
+    if total == 0 {
+        return "-".into();
+    }
     format!(
         "{} / {}  ·  {}",
         fmt::bytes(used as i64),

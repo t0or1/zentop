@@ -1,5 +1,6 @@
-use crate::proc_reader::{ProcReader, Scan};
+use crate::proc_reader::{ProcReader, Scan, lines};
 use rustix::fs::{Access, access};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -20,10 +21,10 @@ pub struct MemSnapshot {
     pub swap_percent: f64,
 }
 
-struct NetworkSample {
+struct Interface {
     rx: u64,
     tx: u64,
-    at: Instant,
+    seen: bool,
 }
 
 enum FrequencySource {
@@ -43,7 +44,8 @@ pub struct ResourcesSampler {
     prev_cores: Vec<(usize, CpuTimes)>,
     now_cores: Vec<(usize, CpuTimes)>,
     has_cpu_sample: bool,
-    prev_net: Option<NetworkSample>,
+    prev_net: Option<Instant>,
+    interfaces: HashMap<Vec<u8>, Interface>,
     freq_source: Option<FrequencySource>,
     pub cpu_total: f64,
     pub cpu_cores: Vec<f64>,
@@ -95,6 +97,7 @@ impl ResourcesSampler {
             now_cores: Vec::with_capacity(core_count),
             has_cpu_sample: false,
             prev_net: None,
+            interfaces: HashMap::new(),
             freq_source: None,
             cpu_total: 0.0,
             cpu_cores: vec![f64::NAN; core_count],
@@ -106,42 +109,53 @@ impl ResourcesSampler {
         }
     }
 
+    pub(crate) fn pressure_dir(&self) -> PathBuf {
+        self.cpuinfo_path.with_file_name("pressure")
+    }
+
     /// The actual Linux CPU IDs for the usage and frequency slots.
     pub fn core_ids(&self) -> &[usize] {
         &self.core_ids
     }
 
-    pub fn sample_cpu(&mut self) {
-        if !self.stat_file.read_all(true) {
-            return;
+    fn read_cpu_sample(&mut self) -> Option<CpuTimes> {
+        if !self.stat_file.read_cpu_stats() {
+            return None;
         }
-
         let mut scan = Scan::new(self.stat_file.bytes());
-        let mut total = CpuTimes::default();
+        if !scan.starts_with(b"cpu ") {
+            return None;
+        }
+        scan.skip(3);
+        let total = parse_cpu(&mut scan)?;
+        scan.next_line();
         self.now_cores.clear();
         while scan.starts_with(b"cpu") {
-            let aggregate = scan.starts_with(b"cpu ");
             scan.skip(3);
-            if aggregate {
-                total = parse_cpu(&mut scan);
-            } else if let Some(id) = scan
-                .next_uint()
-                .and_then(|value| usize::try_from(value).ok())
-            {
-                self.now_cores.push((id, parse_cpu(&mut scan)));
-            }
+            let id = usize::try_from(scan.next_uint()?).ok()?;
+            self.now_cores.push((id, parse_cpu(&mut scan)?));
             scan.next_line();
         }
+        Some(total)
+    }
+
+    pub fn sample_cpu(&mut self) {
+        let Some(total) = self.read_cpu_sample() else {
+            // A partial read must never become the next delta's baseline.
+            self.cpu_total = f64::NAN;
+            self.cpu_cores.fill(f64::NAN);
+            return;
+        };
         if self.has_cpu_sample {
             self.cpu_total = cpu_percent(total, self.prev_total);
         }
         self.now_cores.sort_unstable_by_key(|&(id, _)| id);
-        if !self
+        let stable = self
             .now_cores
             .iter()
             .map(|(id, _)| id)
-            .eq(self.prev_cores.iter().map(|(id, _)| id))
-        {
+            .eq(self.prev_cores.iter().map(|(id, _)| id));
+        if !stable {
             // Keep offline slots and discover newly added cores. Refresh
             // cpufreq descriptors that may have appeared as cores came online.
             if self
@@ -157,26 +171,45 @@ impl ResourcesSampler {
             }
             self.freq_source = None;
         }
-        self.cpu_cores.fill(f64::NAN);
-        for &(id, current) in &self.now_cores {
-            let slot = self
-                .core_ids
-                .binary_search(&id)
-                .expect("sampled CPU has a slot");
-            self.cpu_cores[slot] = self
-                .prev_cores
-                .binary_search_by_key(&id, |&(id, _)| id)
-                .map_or(0.0, |index| cpu_percent(current, self.prev_cores[index].1));
+        if stable && self.now_cores.iter().map(|(id, _)| id).eq(&self.core_ids) {
+            // All known CPUs are online, in the same sorted order.
+            for ((usage, &(_, now)), &(_, prev)) in self
+                .cpu_cores
+                .iter_mut()
+                .zip(&self.now_cores)
+                .zip(&self.prev_cores)
+            {
+                *usage = cpu_percent(now, prev);
+            }
+        } else {
+            self.cpu_cores.fill(f64::NAN);
+            for &(id, current) in &self.now_cores {
+                let slot = self
+                    .core_ids
+                    .binary_search(&id)
+                    .expect("sampled CPU has a slot");
+                self.cpu_cores[slot] = self
+                    .prev_cores
+                    .binary_search_by_key(&id, |&(id, _)| id)
+                    .map_or(0.0, |index| cpu_percent(current, self.prev_cores[index].1));
+            }
         }
         std::mem::swap(&mut self.prev_cores, &mut self.now_cores);
         self.prev_total = total;
         self.has_cpu_sample = true;
     }
 
+    /// Only logical CPUs present in the last /proc/stat sample are online.
+    pub(crate) fn online_cpus(&self) -> usize {
+        self.prev_cores.len().max(1)
+    }
+
     pub fn sample_memory(&mut self) -> MemSnapshot {
-        if self.mem_file.read(true) {
-            self.mem = parse_memory(self.mem_file.bytes());
-        }
+        self.mem = if self.mem_file.read(true) {
+            parse_memory(self.mem_file.bytes())
+        } else {
+            MemSnapshot::default()
+        };
         self.mem
     }
 
@@ -185,16 +218,32 @@ impl ResourcesSampler {
     }
 
     fn sample_network_at(&mut self, now: Instant) {
-        if !self.net_file.read_all(true) {
+        if !self.net_file.read_all(true) || self.net_file.bytes().is_empty() {
+            // Interfaces can disappear and reappear with the same name during a gap.
+            self.interfaces.clear();
+            self.rx_rate = f64::NAN;
+            self.tx_rate = f64::NAN;
             return;
         }
-        let (rx, tx) = parse_network(self.net_file.bytes());
-        if let Some(previous) = &self.prev_net {
-            let dt = now.duration_since(previous.at).as_secs_f64();
-            self.rx_rate = counter_rate(rx, previous.rx, dt);
-            self.tx_rate = counter_rate(tx, previous.tx, dt);
+        // Keep loopback, but never subtract one interface's counters from another.
+        let mut rx = 0_u64;
+        let mut tx = 0_u64;
+        for (name, current) in parse_network(self.net_file.bytes()) {
+            if let Some(old) = self.interfaces.get_mut(name) {
+                rx = rx.saturating_add(current.rx.saturating_sub(old.rx));
+                tx = tx.saturating_add(current.tx.saturating_sub(old.tx));
+                *old = current;
+            } else {
+                self.interfaces.insert(name.to_vec(), current);
+            }
         }
-        self.prev_net = Some(NetworkSample { rx, tx, at: now });
+        self.interfaces
+            .retain(|_, counters| std::mem::take(&mut counters.seen));
+        if let Some(previous) = self.prev_net.replace(now) {
+            let dt = now.duration_since(previous).as_secs_f64();
+            self.rx_rate = if dt > 0.0 { rx as f64 / dt } else { 0.0 };
+            self.tx_rate = if dt > 0.0 { tx as f64 / dt } else { 0.0 };
+        }
     }
 
     pub fn sample_freqs(&mut self) {
@@ -302,21 +351,27 @@ pub(crate) fn parse_cpu_list(list: &str) -> Vec<usize> {
     ids
 }
 
-fn parse_cpu(scan: &mut Scan<'_>) -> CpuTimes {
+fn parse_cpu(scan: &mut Scan<'_>) -> Option<CpuTimes> {
     let mut total = 0_u64;
     let mut idle = 0_u64;
     // Guest time is already part of user time. I/O wait is idle here.
     for field in 0..8 {
-        let Some(value) = scan.next_uint() else { break };
+        let Some(value) = scan.next_uint() else {
+            // user, nice, system and idle are the minimum usable set.
+            if field < 4 {
+                return None;
+            }
+            break;
+        };
         total = total.saturating_add(value);
         if field == 3 || field == 4 {
             idle = idle.saturating_add(value);
         }
     }
-    CpuTimes {
+    Some(CpuTimes {
         busy: total.saturating_sub(idle),
         total,
-    }
+    })
 }
 
 fn cpu_percent(now: CpuTimes, previous: CpuTimes) -> f64 {
@@ -329,35 +384,41 @@ fn cpu_percent(now: CpuTimes, previous: CpuTimes) -> f64 {
 }
 
 fn parse_memory(bytes: &[u8]) -> MemSnapshot {
-    let mut scan = Scan::new(bytes);
     let mut snapshot = MemSnapshot::default();
     let (mut free, mut buffers, mut cached, mut reclaimable, mut swap_free) =
-        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+        (None, 0_u64, 0_u64, 0_u64, 0_u64);
     let mut available = None;
-    while !scan.at_end() {
-        let start = scan.pos;
-        if scan.skip_past(b':') {
-            let key = &bytes[start..scan.pos - 1];
-            let value = scan.next_uint().unwrap_or_default().saturating_mul(1024);
-            match key {
-                b"MemTotal" => snapshot.total = value,
-                b"MemFree" => free = value,
-                b"MemAvailable" => available = Some(value),
-                b"Buffers" => buffers = value,
-                b"Cached" => cached = value,
-                b"SReclaimable" => reclaimable = value,
-                b"SwapTotal" => snapshot.swap_total = value,
-                b"SwapFree" => swap_free = value,
-                _ => {}
-            }
+    for line in lines(bytes) {
+        if !matches!(line.first(), Some(b'M' | b'B' | b'C' | b'S')) {
+            continue;
         }
-        scan.next_line();
+        let Some(colon) = memchr::memchr(b':', line) else {
+            continue;
+        };
+        let field = match &line[..colon] {
+            b"MemTotal" => &mut snapshot.total,
+            b"MemFree" => free.get_or_insert(0),
+            b"MemAvailable" => available.get_or_insert(0),
+            b"Buffers" => &mut buffers,
+            b"Cached" => &mut cached,
+            b"SReclaimable" => &mut reclaimable,
+            b"SwapTotal" => &mut snapshot.swap_total,
+            b"SwapFree" => &mut swap_free,
+            _ => continue,
+        };
+        let Some(value) = Scan::new(&line[colon + 1..]).next_uint() else {
+            return MemSnapshot::default();
+        };
+        *field = value.saturating_mul(1024);
     }
+    let Some(free) = free.filter(|&n| n <= snapshot.total && snapshot.total > 0) else {
+        return MemSnapshot::default();
+    };
     let unused = free
         .saturating_add(buffers)
         .saturating_add(cached)
         .saturating_add(reclaimable);
-    snapshot.used = if snapshot.total > unused {
+    snapshot.used = if snapshot.total >= unused {
         snapshot.total - unused
     } else {
         snapshot.total.saturating_sub(free)
@@ -379,29 +440,18 @@ fn usage_percent(used: u64, total: u64) -> f64 {
     }
 }
 
-fn parse_network(bytes: &[u8]) -> (u64, u64) {
-    let mut scan = Scan::new(bytes);
-    let (mut rx, mut tx) = (0_u64, 0_u64);
-    // The total includes every interface, including loopback.
-    while !scan.at_end() {
-        if scan.skip_past(b':') {
-            rx = rx.saturating_add(scan.next_uint().unwrap_or_default());
-            for _ in 0..7 {
-                scan.next_uint();
-            }
-            tx = tx.saturating_add(scan.next_uint().unwrap_or_default());
+fn parse_network(bytes: &[u8]) -> impl Iterator<Item = (&[u8], Interface)> {
+    lines(bytes).filter_map(|line| {
+        let colon = memchr::memrchr(b':', line)?;
+        let name = line[..colon].trim_ascii();
+        let mut scan = Scan::new(&line[colon + 1..]);
+        let rx = scan.next_uint()?;
+        for _ in 0..7 {
+            scan.next_uint()?;
         }
-        scan.next_line();
-    }
-    (rx, tx)
-}
-
-fn counter_rate(now: u64, previous: u64, elapsed: f64) -> f64 {
-    if elapsed > 0.0 {
-        now.saturating_sub(previous) as f64 / elapsed
-    } else {
-        0.0
-    }
+        let tx = scan.next_uint()?;
+        Some((name, Interface { rx, tx, seen: true }))
+    })
 }
 
 fn parse_decimal(scan: &mut Scan<'_>) -> f64 {
@@ -455,6 +505,56 @@ mod tests {
     }
 
     #[test]
+    fn missing_cpu_sample_keeps_topology_and_last_valid_baseline() {
+        let mut f = Fixture::new();
+        f.write_proc(
+            "stat",
+            "cpu 900 0 0 100\ncpu0 500 0 0 50\ncpu1 400 0 0 50\n",
+        );
+        f.sampler.sample_cpu();
+        f.write_proc("stat", "");
+        f.sampler.sample_cpu();
+        assert_eq!(f.sampler.online_cpus(), 2);
+        assert!(f.sampler.cpu_total.is_nan());
+        assert!(f.sampler.cpu_cores.iter().all(|x| x.is_nan()));
+        f.write_proc(
+            "stat",
+            "cpu 902 0 0 108\ncpu0 501 0 0 54\ncpu1 401 0 0 54\n",
+        );
+        f.sampler.sample_cpu();
+        assert_eq!(f.sampler.cpu_total, 20.);
+        assert_eq!(f.sampler.cpu_cores, [20., 20.]);
+    }
+
+    #[test]
+    fn network_read_failure_does_not_repeat_rates_or_bridge_interfaces() {
+        let mut f = Fixture::new();
+        let now = Instant::now();
+        f.write_proc("net/dev", "eth0: 1 0 0 0 0 0 0 0 2\n");
+        f.sampler.sample_network_at(now);
+        f.write_proc("net/dev", "eth0: 11 0 0 0 0 0 0 0 22\n");
+        f.sampler.sample_network_at(now + Duration::from_secs(1));
+        assert_eq!(f.sampler.rx_rate, 10.);
+        let path = f.proc_root.join("net/dev");
+        fs::remove_file(&path).unwrap();
+        f.sampler.net_file = ProcReader::new(&path, 64);
+        f.sampler.sample_network_at(now + Duration::from_secs(2));
+        assert!(f.sampler.rx_rate.is_nan() && f.sampler.tx_rate.is_nan());
+        f.write_proc("net/dev", "eth0: 9000 0 0 0 0 0 0 0 7000\n");
+        f.sampler.sample_network_at(now + Duration::from_secs(3));
+        assert_eq!((f.sampler.rx_rate, f.sampler.tx_rate), (0., 0.));
+        f.write_proc("net/dev", "eth0: 9002 0 0 0 0 0 0 0 7003\n");
+        f.sampler.sample_network_at(now + Duration::from_secs(4));
+        assert_eq!((f.sampler.rx_rate, f.sampler.tx_rate), (2., 3.));
+    }
+
+    #[test]
+    fn memory_with_all_pages_free_or_cached_is_not_used() {
+        let m = parse_memory(b"MemTotal: 1000 kB\nMemFree: 100 kB\nCached: 900 kB\n");
+        assert_eq!((m.used, m.percent), (0, 0.));
+    }
+
+    #[test]
     fn cpu_uses_deltas_excludes_wait_and_guest_and_preserves_ids_on_topology_change() {
         let mut f = Fixture::new();
         f.write_proc(
@@ -475,12 +575,45 @@ mod tests {
         f.sampler.sample_cpu();
         assert!((f.sampler.cpu_total - 100.0 / 3.0).abs() < 1e-9);
         assert_eq!(f.sampler.cpu_cores, [100.0, 0.0]);
+        assert_eq!(f.sampler.online_cpus(), 2);
         f.write_proc("stat", "cpu 220 0 100 730\ncpu0 120 0 50 360\n");
         f.sampler.sample_cpu();
         assert_eq!(f.sampler.cpu_total, 0.0);
         assert_eq!(f.sampler.core_ids(), [0, 1]);
         assert_eq!(f.sampler.cpu_cores[0], 0.0);
         assert!(f.sampler.cpu_cores[1].is_nan());
+        assert_eq!(f.sampler.online_cpus(), 1);
+    }
+
+    #[test]
+    fn cpu_prefix_can_grow_without_buffering_the_interrupt_table() {
+        let mut f = Fixture::new();
+        let mut input = String::from("cpu 99 0 0 101\n");
+        for i in (0..128).rev() {
+            input.push_str(&format!("cpu{i} 5 0 0 9\n"));
+        }
+        input.push_str("intr 1234 ");
+        input.push_str(&"0 ".repeat(30_000));
+        f.write_proc("stat", &input);
+        f.sampler.sample_cpu();
+        assert_eq!(f.sampler.online_cpus(), 128);
+        assert!(f.sampler.stat_file.bytes().len() < input.len());
+        let next = input.replace("5 0 0 9", "6 0 0 10");
+        f.write_proc("stat", &next);
+        f.sampler.sample_cpu();
+        assert_eq!(f.sampler.cpu_cores, vec![50.; 128]);
+        f.write_proc("stat", "cpu 100 0 0 102\ncpu127 8 0 0 10");
+        f.sampler.sample_cpu();
+        assert_eq!(f.sampler.online_cpus(), 1);
+        assert_eq!(f.sampler.cpu_cores[127], 100.);
+        assert!(f.sampler.cpu_cores[0].is_nan());
+    }
+
+    #[test]
+    fn memory_ignores_similar_keys_and_accepts_a_final_unterminated_line() {
+        let m=parse_memory(b"MemTotal: 256 kB\nMemFree: 4 kB\nMemFreeExtra: 250\nCached: 8\nSwapTotal: 4\nSwapFree: 1");
+        assert_eq!(m.used, 244 * 1024);
+        assert_eq!(m.swap_used, 3 * 1024);
     }
 
     #[test]
@@ -534,7 +667,13 @@ mod tests {
         assert_eq!((f.sampler.rx_rate, f.sampler.tx_rate), (50.0, 100.0));
         f.write_proc("net/dev", "lo: 1 1 0 0 0 0 0 0 360\n");
         f.sampler.sample_network_at(start + Duration::from_secs(4));
-        assert_eq!((f.sampler.rx_rate, f.sampler.tx_rate), (0.0, 50.0));
+        assert_eq!((f.sampler.rx_rate, f.sampler.tx_rate), (0.0, 130.0));
+        f.write_proc(
+            "net/dev",
+            "eth0: 900 0 0 0 0 0 0 0 800\nlo: 201 1 0 0 0 0 0 0 760\n",
+        );
+        f.sampler.sample_network_at(start + Duration::from_secs(6));
+        assert_eq!((f.sampler.rx_rate, f.sampler.tx_rate), (100., 200.));
     }
 
     #[test]
@@ -582,6 +721,7 @@ mod tests {
         f.sampler.sample_cpu();
         assert_eq!(f.sampler.core_ids(), [0, 1, 7]);
         assert!(f.sampler.cpu_cores[1].is_nan());
+        assert_eq!(f.sampler.online_cpus(), 1);
         assert_eq!(f.sampler.cpu_cores[2], 0.0);
         assert_eq!(f.sampler.cpu_total, 30.0);
     }
@@ -611,5 +751,34 @@ mod tests {
         fallback.sample_freqs();
         assert!(fallback.has_freq);
         assert_eq!(fallback.core_mhz, [1000.25, 2000.5]);
+    }
+    #[test]
+    fn unreadable_meminfo_never_displays_stale_memory() {
+        let mut f = Fixture::new();
+        f.write_proc("meminfo", "MemTotal: 1024 kB\nMemFree: 128 kB\n");
+        assert_eq!(f.sampler.sample_memory().used, 896 * 1024);
+        let path = f.proc_root.join("meminfo");
+        fs::remove_file(&path).unwrap();
+        f.sampler.mem_file = ProcReader::new(&path, 8192);
+        assert_eq!(f.sampler.sample_memory(), MemSnapshot::default());
+        for bad in ["MemTotal: 1024 kB\n", "MemTotal: 1024 kB\nMemFree: ?"] {
+            f.write_proc("meminfo", bad);
+            assert_eq!(f.sampler.sample_memory(), MemSnapshot::default());
+        }
+        f.write_proc("meminfo", "MemTotal: 1024 kB\nMemFree: 256 kB\n");
+        assert_eq!(f.sampler.sample_memory().used, 768 * 1024);
+    }
+
+    #[test]
+    fn incomplete_cpu_header_does_not_replace_the_counters() {
+        let mut f = Fixture::new();
+        f.write_proc("stat", "cpu 900 0 0 100\ncpu0 900 0 0 100\n");
+        f.sampler.sample_cpu();
+        f.write_proc("stat", "cpu 999 0");
+        f.sampler.sample_cpu();
+        assert!(f.sampler.cpu_total.is_nan());
+        f.write_proc("stat", "cpu 902 0 0 108\ncpu0 902 0 0 108\n");
+        f.sampler.sample_cpu();
+        assert_eq!(f.sampler.cpu_total, 20.);
     }
 }

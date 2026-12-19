@@ -1,7 +1,7 @@
 use gtk::prelude::*;
 use std::rc::Rc;
 use zentop::{
-    gpu_memory::{GpuDeviceMemory, GpuMemoryUsage, ProcessGpuMemory},
+    gpu_memory::{Activity, GpuDeviceMemory, GpuMemoryUsage, ProcessGpuMemory},
     tab_gpu_memory::GpuMemoryPage,
     util::AppContext,
 };
@@ -17,6 +17,7 @@ fn gpu_memory_keeps_capacity_and_observed_client_memory_distinct() {
     window.show_all();
     let discrete = GpuDeviceMemory {
         id: "0000:01:00.0".into(),
+        activity: Activity::Busy(48),
         name: "Discrete fixture".into(),
         driver: "amdgpu".into(),
         vram: Some(GpuMemoryUsage {
@@ -30,6 +31,7 @@ fn gpu_memory_keeps_capacity_and_observed_client_memory_distinct() {
     };
     let integrated = GpuDeviceMemory {
         id: "0000:00:02.0".into(),
+        activity: Activity::Engines(vec![("render".into(), 21)]),
         name: "Integrated fixture".into(),
         driver: "i915".into(),
         vram: None,
@@ -39,8 +41,14 @@ fn gpu_memory_keeps_capacity_and_observed_client_memory_distinct() {
             vram: None,
         },
     };
-    page.apply(&[discrete, integrated.clone()]);
+    page.apply(&[discrete.clone(), integrated.clone()]);
     let labels = visible_text(page.widget());
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("GPU busy") && label.contains("48%"))
+    );
+    assert!(labels.iter().any(|label| label.contains("render 21%")));
     assert!(labels.iter().any(|label| label == "Discrete fixture"));
     assert!(
         labels
@@ -51,6 +59,12 @@ fn gpu_memory_keeps_capacity_and_observed_client_memory_distinct() {
     assert!(labels.iter().any(|label| label == "256.0MB"));
     assert!(labels.iter().any(|label| label.contains("visible clients")));
 
+    page.apply(&[integrated.clone(), discrete.clone()]);
+    let names: Vec<_> = visible_text(page.widget())
+        .into_iter()
+        .filter(|s| s.ends_with(" fixture"))
+        .collect();
+    assert_eq!(names, ["Integrated fixture", "Discrete fixture"]);
     let mut integrated = integrated;
     integrated.observed.shared = Some(128 * 1024 * 1024);
     page.apply(&[integrated]);

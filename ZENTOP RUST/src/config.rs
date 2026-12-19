@@ -26,6 +26,10 @@ impl Default for ProcessConfig {
     }
 }
 
+fn valid_highlight(color: &str) -> bool {
+    !color.contains('\0') && gtk::gdk::RGBA::parse(color).is_ok()
+}
+
 impl ProcessConfig {
     pub fn new() -> Self {
         Self::default()
@@ -47,6 +51,7 @@ impl ProcessConfig {
                 let highlight = entry
                     .get("highlight_color")
                     .and_then(Value::as_str)
+                    .filter(|color| valid_highlight(color))
                     .map(str::to_owned);
                 (pinned || highlight.is_some())
                     .then_some((name, ProcessPreference { pinned, highlight }))
@@ -69,13 +74,26 @@ impl ProcessConfig {
         self.style(name).1
     }
 
+    // Preferences are cached for rendering. Pick up changes from other
+    // handles only on edits, never on the per-process refresh path.
+    fn refresh_preferences(&mut self) {
+        if let Some(path) = self.path.as_ref() {
+            self.preferences = Self::load(Some(path.clone())).preferences;
+        }
+    }
+
     pub fn toggle_pin(&mut self, name: &str) {
+        self.refresh_preferences();
         let entry = self.preferences.entry(name.to_owned()).or_default();
         entry.pinned = !entry.pinned;
         self.save(name);
     }
 
     pub fn set_highlight(&mut self, name: &str, hex: &str) {
+        if !valid_highlight(hex) {
+            return;
+        }
+        self.refresh_preferences();
         self.preferences
             .entry(name.to_owned())
             .or_default()
@@ -84,6 +102,7 @@ impl ProcessConfig {
     }
 
     pub fn remove_highlight(&mut self, name: &str) {
+        self.refresh_preferences();
         if let Some(entry) = self.preferences.get_mut(name) {
             entry.highlight = None;
         }
@@ -116,6 +135,7 @@ impl ProcessConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct AppConfig {
     path: Option<PathBuf>,
 }
@@ -168,6 +188,23 @@ impl AppConfig {
 
     pub(crate) fn set_appearance(&self, id: &str, upgraded: bool) {
         self.set(&[("theme", id), ("theme_style", theme_style(upgraded))]);
+    }
+
+    pub(crate) fn hud_dir(&self) -> Option<PathBuf> {
+        Some(self.path.as_ref()?.parent()?.join("hud"))
+    }
+
+    pub(crate) fn process_table(&self) -> Value {
+        read_json(self.path.as_deref())
+            .remove("process_table")
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save_process_table(&self, table: Value) {
+        let path = self.path.as_deref();
+        let mut values = read_json(path);
+        values.insert("process_table".into(), table);
+        save_json(path, &values);
     }
 
     fn set(&self, changes: &[(&str, &str)]) {

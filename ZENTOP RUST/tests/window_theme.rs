@@ -34,7 +34,13 @@ fn malformed_saved_theme_uses_default_performance() {
         .child_by_name("performance")
         .and_downcast::<gtk::Box>()
         .unwrap();
-    let hit = page.children()[2]
+    let categories = page.children()[2].clone().downcast::<gtk::Stack>().unwrap();
+    assert_eq!(categories.visible_child_name().as_deref(), Some("dark"));
+    let dark = categories
+        .child_by_name("dark")
+        .and_downcast::<gtk::Box>()
+        .unwrap();
+    let hit = dark.children()[0]
         .downcast_ref::<gtk::EventBox>()
         .unwrap()
         .clone();

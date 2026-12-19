@@ -1,5 +1,5 @@
 use crate::{
-    gpu_memory::{GpuDeviceMemory, GpuMemoryUsage},
+    gpu_memory::{Activity, GpuDeviceMemory, GpuMemoryUsage},
     graphs::HistoryGraph,
     util::{AppContext, fmt, ui},
     widgets::EasedBar,
@@ -44,6 +44,7 @@ impl GpuMemoryPage {
         if devices.is_empty() {
             ui::set_text(&self.status, "No GPU memory readings are available.");
         }
+        let second = gtk::glib::monotonic_time() / 1_000_000;
         let mut rows = self.devices.borrow_mut();
         rows.retain(|id, row| {
             let keep = devices.iter().any(|device| device.id == *id);
@@ -56,11 +57,14 @@ impl GpuMemoryPage {
             let row = rows.entry(device.id.clone()).or_insert_with(|| {
                 let row = DeviceRow::new(&self.ctx);
                 self.content.pack_start(&row.widget, false, false, 0);
-                self.content.reorder_child(&row.widget, index as i32 + 1);
                 row.widget.show_all();
                 row
             });
-            row.apply(device);
+            let position = index as i32 + 1;
+            if self.content.child_property::<i32>(&row.widget, "position") != position {
+                self.content.reorder_child(&row.widget, position);
+            }
+            row.apply(device, second);
         }
     }
 
@@ -75,6 +79,7 @@ impl GpuMemoryPage {
 struct DeviceRow {
     widget: gtk::Box,
     heading: gtk::Label,
+    activity: gtk::Label,
     details: gtk::Label,
     unavailable: gtk::Label,
     vram: MemoryRow,
@@ -90,6 +95,11 @@ impl DeviceRow {
         header.pack_start(&heading, true, true, 0);
         let details = ui::label("", "theme-desc", 1.0);
         header.pack_end(&details, false, false, 0);
+        let activity = ui::label("", "props-value", 0.);
+        activity.set_attributes(Some(&ctx.tnum));
+        activity.set_line_wrap(true);
+        activity.set_tooltip_text(Some("Driver utilization when available. Engine estimates cover visible clients only. Engines may run in parallel."));
+        widget.pack_start(&activity, false, false, 0);
         let unavailable = ui::label(
             "This driver does not report GPU memory readings.",
             "theme-desc",
@@ -101,6 +111,7 @@ impl DeviceRow {
         Self {
             widget,
             heading,
+            activity,
             details,
             unavailable,
             vram,
@@ -108,13 +119,29 @@ impl DeviceRow {
         }
     }
 
-    fn apply(&mut self, device: &GpuDeviceMemory) {
+    fn apply(&mut self, device: &GpuDeviceMemory, second: i64) {
         ui::set_text(&self.heading, &device.name);
         ui::set_text(
             &self.details,
             &format!("{}  ·  {}", device.driver, device.id),
         );
-        let vram = self.vram.apply(device.vram, device.observed.vram, "");
+        let activity = match &device.activity {
+            Activity::Busy(v) => format!("GPU busy   {v}%"),
+            Activity::Engines(values) => format!(
+                "Visible clients  ·  {}  ·  estimate",
+                values
+                    .iter()
+                    .map(|(engine, value)| format!("{engine} {value}%"))
+                    .collect::<Vec<_>>()
+                    .join("    ")
+            ),
+            Activity::Suspended => "GPU suspended".to_owned(),
+            Activity::Unavailable => "GPU activity unavailable".to_owned(),
+        };
+        ui::set_text(&self.activity, &activity);
+        let vram = self
+            .vram
+            .apply(device.vram, device.observed.vram, "", second);
         let shared = self.shared.apply(
             device.shared,
             device.observed.shared,
@@ -123,8 +150,10 @@ impl DeviceRow {
             } else {
                 "Driver budget"
             },
+            second,
         );
-        self.unavailable.set_visible(!vram && !shared);
+        self.unavailable
+            .set_visible(!vram && !shared && device.activity != Activity::Suspended);
     }
 }
 
@@ -172,18 +201,19 @@ impl MemoryRow {
         usage: Option<GpuMemoryUsage>,
         observed: Option<u64>,
         budget_label: &str,
+        second: i64,
     ) -> bool {
         let Some(used) = usage.map(|usage| usage.used).or(observed) else {
             self.widget.hide();
-            self.graph.push(&[f64::NAN]);
+            self.graph.push_second(&[f64::NAN], second);
             return false;
         };
         // An estimate across visible DRM clients and a driver-wide reading
-        // use different accounting. A gap separates transitions between them.
+        // use different accounting. Start a separate series when switching sources.
         let capacity = Some(usage.is_some());
         if self.has_capacity.is_some() && self.has_capacity != capacity {
             self.peak = 0;
-            self.graph.push(&[f64::NAN]);
+            self.graph.reset();
         }
         self.has_capacity = capacity;
         self.peak = self.peak.max(used);
@@ -214,7 +244,7 @@ impl MemoryRow {
         ui::set_text(&self.statistics, &summary);
         self.bar.bar.set_visible(usage.is_some());
         self.widget.show();
-        self.graph.push(&[used as f64]);
+        self.graph.push_second(&[used as f64], second);
         true
     }
 }

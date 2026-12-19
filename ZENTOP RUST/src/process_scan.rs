@@ -12,7 +12,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const IO_EVERY_N_TICKS: u64 = 3;
 
@@ -66,10 +66,14 @@ enum IoFile {
     #[default]
     Unopened,
     Open(File),
-    Unreadable,
+    Denied {
+        retry_at: Instant,
+        delay_secs: u64,
+    },
 }
 
 struct Identity {
+    comm: Box<[u8]>,
     start_ticks: i64,
     name: Arc<str>,
     name_key: Arc<str>,
@@ -288,6 +292,7 @@ impl ProcessCache {
                 .boot_time
                 .saturating_add((stat.start_ticks as f64 / self.clk_tck) as i64);
             state.identity = Some(Identity {
+                comm: comm.into(),
                 start_ticks: stat.start_ticks,
                 name,
                 name_key,
@@ -303,6 +308,15 @@ impl ProcessCache {
         }
 
         let identity = state.identity.as_mut().expect("identity initialized");
+        // exec and task renames preserve start_ticks and CPU history.
+        let renamed = identity.comm.as_ref() != comm;
+        if renamed {
+            identity.comm = comm.into();
+            identity.name = process_name(comm, &state.stat_path);
+            identity.name_key = identity.name.to_lowercase().into();
+            identity.io_file = IoFile::Unopened;
+            identity.status_file = None;
+        }
         state.seen = self.tick;
         if identity.started_day != today {
             identity.started = fmt::started(identity.create_time, today).as_str().into();
@@ -314,19 +328,29 @@ impl ProcessCache {
         identity.cpu = Some((stat.ticks, now));
 
         let fetch_io = details == Details::TableWithIo;
-        if (fetch_io || (new_identity && details != Details::Pie))
-            && let Some(uid) = effective_uid(
+        if fetch_io || ((new_identity || renamed) && details != Details::Pie) {
+            let uid = effective_uid(
                 &state.status_path,
                 &mut identity.status_file,
                 &mut self.buf,
                 keep_status && self.file_cache_slots != 0,
-            )
-        {
-            identity.user = self
-                .users
-                .entry(uid)
-                .or_insert_with_key(|uid| lookup_user(*uid))
-                .clone();
+            );
+            if let Some(uid) = uid {
+                let user = self
+                    .users
+                    .entry(uid)
+                    .or_insert_with_key(|uid| lookup_user(*uid));
+                if identity.user != *user {
+                    identity.io_file = IoFile::Unopened;
+                    identity.user = user.clone();
+                }
+            } else {
+                // A stale owner also gives incorrect results in the "My Processes" filter.
+                identity.status_file = None;
+                if identity.user.as_ref() != "-" {
+                    identity.user = "-".into();
+                }
+            }
         }
         if fetch_io {
             sample_io(
@@ -431,7 +455,7 @@ fn number<T: std::str::FromStr>(bytes: &[u8]) -> Option<T> {
 
 fn parse_stat(bytes: &[u8]) -> Option<(StatSample, &[u8])> {
     let open = bytes.iter().position(|&b| b == b'(')?;
-    let close = bytes.iter().rposition(|&b| b == b')')?;
+    let close = memchr::memrchr(b')', bytes)?;
     let comm = bytes.get(open + 1..close)?;
     // comm may contain arbitrary Unix bytes. Only the trailing fields
     // are ASCII, so validate those once instead of once per number.
@@ -538,25 +562,30 @@ fn rate(current: i64, previous: i64, now: Instant, at: Instant) -> f64 {
 }
 
 fn sample_io(identity: &mut Identity, path: &Path, buf: &mut [u8], now: Instant, keep_file: bool) {
-    let n = match &identity.io_file {
-        IoFile::Open(file) => file.read_at(buf, 0),
-        IoFile::Unreadable => return,
-        IoFile::Unopened => match File::open(path) {
-            Ok(file) => {
-                let result = file.read_at(buf, 0);
-                if keep_file {
-                    identity.io_file = IoFile::Open(file);
-                }
-                result
-            }
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-                identity.io_file = IoFile::Unreadable;
-                return;
-            }
-            Err(_) => return,
-        },
+    // Only scheduled samples reach here. A failed sample invalidates the old
+    // rates and descriptor, so recovery starts at a clean baseline.
+    let previous = identity.io.take();
+    let delay_secs = match identity.io_file {
+        IoFile::Denied { retry_at, .. } if now < retry_at => return,
+        IoFile::Denied { delay_secs, .. } => (delay_secs * 2).min(30),
+        _ => 3,
     };
-    let Ok(n) = n else { return };
+    let file = match std::mem::take(&mut identity.io_file) {
+        IoFile::Open(file) => Ok(file),
+        _ => File::open(path),
+    };
+    let (file, n) = match file.and_then(|f| f.read_at(buf, 0).map(|n| (f, n))) {
+        Ok(sample) => sample,
+        Err(err) => {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                identity.io_file = IoFile::Denied {
+                    retry_at: now + Duration::from_secs(delay_secs),
+                    delay_secs,
+                };
+            }
+            return;
+        }
+    };
     let mut read = None;
     let mut written = None;
     for line in buf[..n].split(|&byte| byte == b'\n') {
@@ -572,7 +601,10 @@ fn sample_io(identity: &mut Identity, path: &Path, buf: &mut [u8], now: Instant,
     if read < 0 || written < 0 {
         return;
     }
-    let (read_rate, write_rate) = identity.io.as_ref().map_or((0.0, 0.0), |previous| {
+    if keep_file {
+        identity.io_file = IoFile::Open(file);
+    }
+    let (read_rate, write_rate) = previous.map_or((0.0, 0.0), |previous| {
         (
             rate(read, previous.read, now, previous.at),
             rate(written, previous.written, now, previous.at),
@@ -592,7 +624,6 @@ mod tests {
     use super::*;
     use crate::util::fmt::ymd;
     use gtk::glib::DateTime;
-    use std::time::Duration;
 
     const PID: i32 = 123;
     const BOOT: i64 = 1_700_000_000;
@@ -708,10 +739,12 @@ mod tests {
         let dt = DateTime::from_unix_local(row.create_time).unwrap();
         assert_eq!(&*row.started, dt.format("%H:%M:%S").unwrap().as_str());
 
-        f.stat("name_changed", 1000, 340);
+        f.stat("Name_changed", 1000, 340);
         f.today += 1;
         let updated = f.row();
-        assert!(Arc::ptr_eq(&row.name, &updated.name));
+        assert_eq!(&*updated.name, "Name_changed");
+        assert_eq!(&*updated.name_key, "name_changed");
+        assert!(Arc::ptr_eq(&updated.name, &f.row().name));
         assert_eq!(updated.cpu, 200.0);
         assert_eq!(&*updated.started, dt.format("%b %d").unwrap().as_str());
         f.stat("name_changed", 1000, 90);
@@ -815,6 +848,58 @@ mod tests {
     }
 
     #[test]
+    fn io_recovers_after_access_is_restored() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut f = Fixture::new();
+        f.stat("same", 1000, 140);
+        f.io(100, 200);
+        let path = f.pid_dir.join("io");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if File::open(&path).is_ok() {
+            return;
+        } // Privileged test runner.
+        for _ in 0..3 {
+            assert_eq!(f.row().read_total, -1);
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(File::open(&path).is_ok());
+        for _ in 0..29 {
+            f.row();
+        }
+        let cached = f.row().read_total;
+        let mut fresh = ProcessCache::with_proc_root(f._root.path());
+        fresh.refresh();
+        fresh.refresh();
+        let value = fresh.refresh()[0].read_total;
+        assert_eq!(value, 100);
+        assert_eq!(cached, value);
+    }
+    #[test]
+    fn invalid_io_clears_totals_and_rates() {
+        let mut f = Fixture::new();
+        f.stat("same", 1000, 140);
+        f.io(100, 200);
+        for _ in 0..3 {
+            f.row();
+        }
+        f.io(400, 800);
+        f.row();
+        f.row();
+        assert_eq!(f.row().read_rate, 100.);
+        fs::write(f.pid_dir.join("io"), "").unwrap();
+        for _ in 0..8 {
+            f.row();
+        }
+        let failed = f.row();
+        assert_eq!((failed.read_total, failed.read_rate), (-1, -1.));
+        f.io(900, 1800);
+        f.row();
+        f.row();
+        let back = f.row();
+        assert_eq!((back.read_total, back.read_rate), (900, 0.));
+    }
+
+    #[test]
     fn invalid_or_truncated_stat_is_skipped() {
         let mut f = Fixture::new();
         fs::write(f.pid_dir.join("stat"), format!("{PID} (no state)")).unwrap();
@@ -897,5 +982,33 @@ mod tests {
         for _ in 0..4 {
             assert_eq!(f.scan().len(), 40);
         }
+    }
+    #[test]
+    fn unavailable_effective_user_is_not_the_previous_owner() {
+        let mut f = Fixture::new();
+        f.stat("worker", 1000, 100);
+        let path = f.pid_dir.join("status");
+        fs::write(&path, "Uid: 0 424242 0 0").unwrap();
+        assert_eq!(f.row().user, lookup_user(424242));
+        fs::write(&path, "Name: worker\nUid: 0").unwrap();
+        f.row();
+        assert_eq!(&*f.row().user, "-");
+        fs::write(&path, "Uid: 0 424243 0 0").unwrap();
+        f.row();
+        f.row();
+        assert_eq!(f.row().user, lookup_user(424243));
+    }
+    #[test]
+    fn renamed_task_refreshes_owner_before_next_io_tick() {
+        let mut f = Fixture::new();
+        f.stat("launcher", 1000, 100);
+        let path = f.pid_dir.join("status");
+        fs::write(&path, "Uid: 0 424242 0 0").unwrap();
+        assert_eq!(f.row().user, lookup_user(424242));
+        fs::write(&path, "Uid: 0 424243 0 0").unwrap();
+        f.stat("worker", 1000, 140);
+        let row = f.row();
+        assert_eq!(row.user, lookup_user(424243));
+        assert_eq!(row.cpu, 40.);
     }
 }

@@ -32,7 +32,11 @@ fn install_replaces_the_existing_launcher_after_a_successful_build() {
         "#!/bin/sh\nprintf 'stale\n'\n",
     );
 
-    fs::write(&menu, "[Desktop Entry]\nName=zentop\nExec=legacy\n").unwrap();
+    let legacy = format!(
+        "[Desktop Entry]\nName=zentop\nExec={}\n",
+        installed.display()
+    );
+    fs::write(&menu, &legacy).unwrap();
     make_executable(&installed, "#!/bin/sh\nprintf 'Vala\n'\n");
     std::os::unix::fs::symlink(&installed, &cli).unwrap();
     make_executable(
@@ -42,6 +46,9 @@ set -eu
 [ "${TEST_BUILD_FAIL:-0}" = 0 ]
 while [ "$#" -gt 0 ] && [ "$1" != "--target-dir" ]; do shift; done
 test "$#" -ge 2
+if [ "${TEST_NEW_CLI:-0}" = 1 ]; then
+    printf 'other' > "$HOME/.local/bin/zentop"
+fi
 mkdir -p "$2/release"
 printf '#!/bin/sh\nprintf "Rust\\n"\n' > "$2/release/zentop"
 "#,
@@ -59,8 +66,20 @@ printf '#!/bin/sh\nprintf "Rust\\n"\n' > "$2/release/zentop"
     };
 
     assert!(!run("1").status.success());
-    assert!(fs::read_to_string(&menu).unwrap().contains("Exec=legacy"));
+    assert_eq!(fs::read_to_string(&menu).unwrap(), legacy);
     assert_eq!(Command::new(&cli).output().unwrap().stdout, b"Vala\n");
+
+    // An unrelated executable can appear while cargo builds the update.
+    fs::remove_file(&cli).unwrap();
+    let conflict = installer_command(&installer, &home, &data, &tools)
+        .env("TEST_NEW_CLI", "1")
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+    assert_eq!(fs::read_to_string(&cli).unwrap(), "other");
+    assert_eq!(fs::read_to_string(&menu).unwrap(), legacy);
+    fs::remove_file(&cli).unwrap();
+    std::os::unix::fs::symlink(&installed, &cli).unwrap();
 
     for _ in 0..2 {
         let result = run("0");
@@ -225,4 +244,45 @@ fn installer_command(installer: &Path, home: &Path, data: &Path, tools: &Path) -
 fn make_executable(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn foreign_commands_and_replaced_links_survive_install_and_uninstall() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let home = dir.join("home");
+    let data = dir.join("data");
+    let cli = home.join(".local/bin/zentop");
+    fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    write_assets(dir);
+    make_executable(&dir.join("zentop"), "#!/bin/sh\nexit 0\n");
+    let installer = copy_root_installer(dir);
+    let run = |args: &[&str]| {
+        installer_command(&installer, &home, &data, &dir.join("tools"))
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+    };
+    make_executable(&cli, "other");
+    assert!(run(&["--uninstall"]).success());
+    assert_eq!(fs::read_to_string(&cli).unwrap(), "other");
+    assert!(!run(&[]).success());
+    assert_eq!(fs::read_to_string(&cli).unwrap(), "other");
+    fs::remove_file(&cli).unwrap();
+    assert!(run(&[]).success());
+    fs::remove_file(&cli).unwrap();
+    let added = data
+        .join("zentop/zentop")
+        .canonicalize()
+        .unwrap()
+        .with_file_name("custom.txt");
+    fs::write(&added, "user data").unwrap();
+    std::os::unix::fs::symlink("other", &cli).unwrap();
+    let menu = data.join("applications/zentop.desktop");
+    fs::write(&menu, "[Desktop Entry]\nName=zentop\nExec=other\n").unwrap();
+    assert!(run(&["--uninstall"]).success());
+    assert_eq!(fs::read_link(cli).unwrap(), Path::new("other"));
+    assert_eq!(fs::read_to_string(added).unwrap(), "user data");
+    assert!(fs::read_to_string(menu).unwrap().contains("Exec=other"));
 }

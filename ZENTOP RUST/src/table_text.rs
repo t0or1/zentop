@@ -109,7 +109,7 @@ impl TableText {
         let renderer: Self = glib::Object::new();
         *renderer.imp().state.borrow_mut() = State {
             theme: Some(theme),
-            attrs: attrs.cloned(),
+            attrs: attrs.and_then(pango::AttrList::copy),
             align,
             pad_x,
             pad_y,
@@ -152,7 +152,13 @@ impl TableText {
                     return;
                 };
                 let mut state = renderer.imp().state.borrow_mut();
-                state.text = Some(model.value(iter, text));
+                let value = model.value(iter, text);
+                // PID remains numeric in the model, even when displayed.
+                state.text = if value.type_() == i32::static_type() {
+                    value.transform::<String>().ok()
+                } else {
+                    Some(value)
+                };
                 state.style = style
                     .and_then(|index| model.value(iter, index).get::<i32>().ok())
                     .unwrap_or(0);
@@ -197,6 +203,7 @@ struct State {
     has_icon: bool,
     shaped: [HashMap<String, Shaped>; 9],
     shaped_count: usize,
+    weights: [Option<pango::AttrList>; 9],
     pango_context: Option<pango::Context>,
     pango_serial: u32,
     ink_cache: [Option<(gtk::StateFlags, gdk::RGBA)>; 4],
@@ -240,16 +247,23 @@ impl State {
             self.pango_serial = serial;
         }
         let layout = widget.create_pango_layout(Some(text));
-        let attributes = self
-            .attrs
-            .as_ref()
-            .and_then(pango::AttrList::copy)
-            .unwrap_or_default();
+        // A layout holds a reference to its attributes. Build an immutable
+        // list once per weight instead of copying the same features per cell.
         let weight = WEIGHTS[slot];
-        if weight != Normal {
-            attributes.insert(pango::AttrInt::new_weight(weight));
+        if weight == Normal {
+            layout.set_attributes(self.attrs.as_ref());
+        } else {
+            let attributes = self.weights[slot].get_or_insert_with(|| {
+                let attributes = self
+                    .attrs
+                    .as_ref()
+                    .and_then(pango::AttrList::copy)
+                    .unwrap_or_default();
+                attributes.insert(pango::AttrInt::new_weight(weight));
+                attributes
+            });
+            layout.set_attributes(Some(attributes));
         }
-        layout.set_attributes(Some(&attributes));
         let (_, logical) = layout.pixel_extents();
         let shaped = Shaped {
             layout,
@@ -314,6 +328,24 @@ impl State {
             let _ = cr.fill();
         }
 
+        let level = (self.style >> 8) & 0xff;
+        if level > 0
+            && !selected
+            && self.background.is_none()
+            && let Some(theme) = &self.theme
+        {
+            let color = theme.borrow().get_role("g-cpu");
+            let width =
+                f64::from((cell.width() - 2 * self.pad_x).max(0)) * f64::from(level.min(10)) / 10.0;
+            GdkContextExt::set_source_rgba(cr, &color);
+            cr.rectangle(
+                f64::from(cell.x() + self.pad_x),
+                f64::from(cell.y() + cell.height() - 2),
+                width,
+                2.0,
+            );
+            let _ = cr.fill();
+        }
         let (pad_x, pad_y, align) = (self.pad_x, self.pad_y, self.align);
         let ink = self.ink(widget, selected);
         let icon_x = self.with_shape(widget, |shape| {

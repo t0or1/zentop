@@ -42,7 +42,15 @@ impl ProcReader {
 
     /// Read a variable-length file to EOF, retaining the descriptor and buffer.
     pub fn read_all(&mut self, reopen: bool) -> bool {
-        self.read_with(reopen, Self::read_entire_open_file)
+        self.read_with(reopen, |reader| reader.read_until(|_| false))
+    }
+
+    /// The interrupt counters in /proc/stat can dwarf the CPU lines.
+    /// Keep reading short chunks until the CPU section is complete or EOF.
+    pub(crate) fn read_cpu_stats(&mut self) -> bool {
+        self.read_with(true, |reader| {
+            reader.read_until(|bytes| memchr::memmem::find(bytes, b"\nintr ").is_some())
+        })
     }
 
     fn read_with(&mut self, reopen: bool, read: impl Fn(&mut Self) -> io::Result<usize>) -> bool {
@@ -74,7 +82,7 @@ impl ProcReader {
         file.read_at(&mut self.buffer[..capacity], 0)
     }
 
-    fn read_entire_open_file(&mut self) -> io::Result<usize> {
+    fn read_until(&mut self, done: impl Fn(&[u8]) -> bool) -> io::Result<usize> {
         let file = self.file.as_ref().expect("file opened before reading");
         let mut len = 0;
         loop {
@@ -88,12 +96,30 @@ impl ProcReader {
             let capacity = self.buffer.len() - 1;
             match file.read_at(&mut self.buffer[len..capacity], len as u64) {
                 Ok(0) => return Ok(len),
-                Ok(read) => len += read,
+                Ok(read) => {
+                    len += read;
+                    if done(&self.buffer[..len]) {
+                        return Ok(len);
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }
         }
     }
+}
+
+// Match byte-slice split, including empty lines and a final line without
+// a newline. procfs names can contain bytes that are not valid UTF-8.
+pub(crate) fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut start = 0;
+    memchr::memchr_iter(b'\n', bytes)
+        .chain(std::iter::once(bytes.len()))
+        .map(move |end| {
+            let line = &bytes[start..end];
+            start = end + 1;
+            line
+        })
 }
 
 pub struct Scan<'a> {
@@ -134,12 +160,11 @@ impl<'a> Scan<'a> {
     }
 
     pub fn next_line(&mut self) {
-        while let Some(&byte) = self.bytes.get(self.pos) {
-            self.pos += 1;
-            if byte == b'\n' {
-                break;
-            }
-        }
+        let Some(rest) = self.bytes.get(self.pos..) else {
+            return;
+        };
+        self.pos =
+            memchr::memchr(b'\n', rest).map_or(self.bytes.len(), |offset| self.pos + offset + 1);
     }
 
     pub fn skip_past(&mut self, needle: u8) -> bool {

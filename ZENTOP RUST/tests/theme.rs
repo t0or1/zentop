@@ -50,6 +50,29 @@ fn gtk_loads_all_theme_palettes_and_detects_real_style_changes() {
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    let pages = gtk::Stack::new();
+    for name in ["general", "temps"] {
+        pages.add_titled(&gtk::Label::new(None), name, name);
+    }
+    let tabs = gtk::StackSwitcher::new();
+    tabs.set_stack(Some(&pages));
+    tabs.style_context().add_class("zt-subtabs");
+    window.add(&tabs);
+    window.show_all();
+    pages.set_visible_child_name("temps");
+    let first = tabs.children()[0].clone();
+    first.set_state_flags(gtk::StateFlags::FOCUSED, false);
+    let check_subtab = || {
+        let mut canvas =
+            gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 160, 32).unwrap();
+        let cr = gtk::cairo::Context::new(&canvas).unwrap();
+        gtk::render_focus(&first.style_context(), &cr, 3., 3., 154., 26.);
+        drop(cr);
+        assert!(
+            canvas.data().unwrap().iter().all(|&v| v == 0),
+            "inactive subtab drew a focus box"
+        );
+    };
     let context = window.style_context();
     let mut colors = ThemeColors::default();
     for (index, theme) in THEMES.into_iter().enumerate() {
@@ -60,6 +83,7 @@ fn gtk_loads_all_theme_palettes_and_detects_real_style_changes() {
         assert_eq!(colors.hex("s0"), theme.c2);
         assert_eq!(colors.hex("s1"), theme.c3);
         check_palette(theme.id, &context, &colors);
+        check_subtab();
         assert_eq!(colors.ink(Ink::Idle), colors.get_role("idle"));
         assert_eq!(colors.ink(Ink::Hot), colors.get_role("hot"));
 
@@ -67,6 +91,7 @@ fn gtk_loads_all_theme_palettes_and_detects_real_style_changes() {
         provider.load_from_file(&upgraded).expect("upgraded CSS");
         assert!(!colors.read_from(&context), "{}", theme.id);
         check_palette(theme.id, &context, &colors);
+        check_subtab();
         assert_eq!(colors.generation, (index as u32 + 1) * 2);
         assert!(COLOR_ROLES.iter().all(|role| colors.hex(role) != "#808080"));
     }

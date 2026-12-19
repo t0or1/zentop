@@ -23,7 +23,16 @@ pub struct GpuMemoryUsage {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Activity {
+    Busy(u8),
+    Engines(Vec<(String, u8)>),
+    Suspended,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GpuDeviceMemory {
+    pub activity: Activity,
     pub id: String,
     pub name: String,
     pub driver: String,
@@ -54,14 +63,22 @@ impl GpuMemorySampler {
 
     pub(crate) fn sample_devices(&mut self) -> Vec<GpuDeviceMemory> {
         let mut devices = self.devices.sample_devices();
-        let mut observed = self.clients.sample_devices();
+        let (mut observed, mut engines) = self.clients.sample_devices();
         for device in &mut devices {
+            if device.activity == Activity::Unavailable
+                && let Some(usage) = engines.remove(&device.id)
+            {
+                device.activity = Activity::Engines(usage);
+            }
             if let Some(memory) = observed.remove(&device.id) {
                 device.observed = memory;
             }
         }
         for (id, memory) in observed {
             devices.push(GpuDeviceMemory {
+                activity: engines
+                    .remove(&id)
+                    .map_or(Activity::Unavailable, Activity::Engines),
                 name: id.clone(),
                 id,
                 driver: "DRM".into(),

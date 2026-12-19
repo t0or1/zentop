@@ -42,7 +42,16 @@ const COLUMNS: [Col; 9] = [
     Col::C4,
 ];
 
+#[derive(Default)]
+struct Readings {
+    numbers: Option<[u64; 5]>,
+    texts: [String; 5],
+    note: Option<String>,
+    hot: bool,
+}
+
 struct SensorRow {
+    readings: Readings,
     sensor: usize,
     iter: gtk::TreeIter,
     role: Option<&'static str>,
@@ -54,6 +63,7 @@ struct PageState {
     rows: Vec<SensorRow>,
     leads: Vec<usize>,
     swatches: HashMap<String, Pixbuf>,
+    batteries: Vec<(gtk::Box, gtk::Label, gtk::DrawingArea)>,
 }
 
 pub struct SensorsPage {
@@ -110,6 +120,16 @@ impl SensorsPage {
         note.set_no_show_all(true);
         root.pack_start(&note, false, false, 0);
 
+        if kind == SensorKind::Power {
+            let weak = Rc::downgrade(&hub);
+            root.connect_unmap(move |_| {
+                if let Some(hub) = weak.upgrade() {
+                    for pack in &mut hub.borrow_mut().batteries {
+                        pack.interrupt();
+                    }
+                }
+            });
+        }
         let state = Rc::new(RefCell::new(PageState::default()));
         view.connect_query_tooltip({
             let hub = hub.clone();
@@ -205,7 +225,18 @@ impl SensorsPage {
                         (Col::ChipPix as u32, &pixbuf),
                     ],
                 );
+                // Access is checked during discovery, before rebuild.
+                if sensor.locked {
+                    self.store.set(
+                        &iter,
+                        &[
+                            (Col::Now as u32, &"no access"),
+                            (Col::NowStyle as u32, &cell_style(Ink::Idle, NORMAL)),
+                        ],
+                    );
+                }
                 state.rows.push(SensorRow {
+                    readings: Readings::default(),
                     sensor: index,
                     iter,
                     role,
@@ -238,6 +269,57 @@ impl SensorsPage {
             state.graph = Some(graph);
         }
 
+        for (line, _, _) in state.batteries.drain(..) {
+            self.root.remove(&line);
+        }
+        if self.kind == SensorKind::Power {
+            for index in 0..hub.batteries.len() {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                line.set_no_show_all(true);
+                let label = ui::label("", "theme-name", 0.);
+                label.set_width_chars(39);
+                line.pack_start(&label, false, false, 0);
+                let graph = gtk::DrawingArea::new();
+                graph.set_size_request(120, 24);
+                graph.set_tooltip_text(Some(
+                    "Battery level  ·  Last 10 minutes  ·  pp = percentage points",
+                ));
+                let source = Rc::downgrade(&self.hub);
+                let theme = self.ctx.theme.clone();
+                graph.connect_draw(move |area, cr| {
+                    if let Some(source) = source.upgrade()
+                        && let Some(pack) = source.borrow().batteries.get(index)
+                        && let Some(&(end, _, _)) = pack.points.back()
+                    {
+                        crate::trace::ages(
+                            cr,
+                            (area.allocated_width(), area.allocated_height()),
+                            theme.borrow().get_role("g-mem"),
+                            600.,
+                            30.,
+                            pack.points.iter().map(|&(t, level, gap)| {
+                                ((end - t) as f64 / 1e6, f64::from(level) / 100., gap)
+                            }),
+                        );
+                    }
+                    gtk::glib::Propagation::Proceed
+                });
+                line.pack_start(&graph, true, true, 0);
+                line.pack_end(
+                    &ui::label("CHARGE  ·  10 MIN", "theme-desc", 1.),
+                    false,
+                    false,
+                    0,
+                );
+                for child in line.children() {
+                    child.show();
+                }
+                self.root.pack_start(&line, false, false, 0);
+                self.root.reorder_child(&line, 2 + index as i32);
+                state.batteries.push((line, label, graph));
+            }
+        }
+
         self.empty.set_label(match self.kind {
             SensorKind::Power => "No power sensors found. They come from RAPL, hwmon drivers (amdgpu, zenpower, i915), batteries and NVIDIA's NVML.",
             SensorKind::Temp => "No temperature sensors found. They come from hwmon drivers; running \"sudo sensors-detect\" (lm-sensors) can load the right ones.",
@@ -258,72 +340,22 @@ impl SensorsPage {
         let mut hub = self.hub.borrow_mut();
         hub.sample(self.kind);
         let sensors = sensors(&hub, self.kind);
-        let state = self.state.borrow();
-        for row in &state.rows {
+        let mut state = self.state.borrow_mut();
+        for ((line, label, graph), battery) in state.batteries.iter().zip(&hub.batteries) {
+            if !battery.changed && line.is_visible() {
+                continue;
+            }
+            line.set_visible(battery.level.is_some());
+            if battery.level.is_some() {
+                ui::set_text(label, &battery.summary());
+                graph.queue_draw();
+            }
+        }
+        for row in &mut state.rows {
             let Some(sensor) = sensors.get(row.sensor) else {
                 continue;
             };
-            if sensor.locked {
-                self.set_readings(
-                    &row.iter,
-                    &[(Col::Now, "no access")],
-                    Some(cell_style(Ink::Idle, NORMAL)),
-                );
-                continue;
-            }
-            let note = sensor
-                .note
-                .as_deref()
-                .filter(|note| !matches!(*note, "" | "unknown"));
-            let name = match note {
-                Some(note) => Cow::Owned(format!("{} ({note})", sensor.label)),
-                None => Cow::Borrowed(sensor.label.as_str()),
-            };
-            let now = self.format_value(sensor.value);
-            let low = self.format_value(sensor.low);
-            let peak = self.format_value(sensor.peak);
-            let [name_cell, now_cell, low_cell] = [
-                (Col::Name, name.as_ref()),
-                (Col::Now, &now),
-                (Col::C1, &low),
-            ];
-            match self.kind {
-                SensorKind::Power => {
-                    let avg = self.format_value(sensor.avg());
-                    self.set_readings(
-                        &row.iter,
-                        &[
-                            name_cell,
-                            now_cell,
-                            low_cell,
-                            (Col::C2, &avg),
-                            (Col::C3, &peak),
-                        ],
-                        None,
-                    );
-                }
-                SensorKind::Temp => {
-                    let high = self.format_value(sensor.high);
-                    let crit = self.format_value(sensor.crit);
-                    let style = if is_hot(sensor) {
-                        cell_style(Ink::Hot, BOLD)
-                    } else {
-                        0
-                    };
-                    self.set_readings(
-                        &row.iter,
-                        &[
-                            name_cell,
-                            now_cell,
-                            low_cell,
-                            (Col::C2, &peak),
-                            (Col::C3, &high),
-                            (Col::C4, &crit),
-                        ],
-                        Some(style),
-                    );
-                }
-            }
+            self.update_readings(row, sensor);
         }
         if let Some(graph) = &state.graph {
             let mut values = [f64::NAN; SERIES.len()];
@@ -332,12 +364,18 @@ impl SensorsPage {
                     *value = sensor.value;
                 }
             }
-            graph.push(&values[..state.leads.len()]);
+            graph.push_second(
+                &values[..state.leads.len()],
+                gtk::glib::monotonic_time() / 1_000_000,
+            );
         }
     }
 
     pub fn redraw(&self) {
         let mut state = self.state.borrow_mut();
+        for (_, _, graph) in &state.batteries {
+            graph.queue_draw();
+        }
         let PageState {
             rows,
             swatches,
@@ -383,31 +421,65 @@ impl SensorsPage {
         })
     }
 
-    fn set_readings(&self, iter: &gtk::TreeIter, cells: &[(Col, &str)], style: Option<i32>) {
-        // GTK emits one row-changed signal for the whole set, even if
-        // several readings and the warning style change together.
+    fn update_readings(&self, row: &mut SensorRow, sensor: &Sensor) {
+        let last = &mut row.readings;
+        if sensor.locked {
+            return;
+        }
+
+        // In display order. Compare bits so a missing reading (NaN)
+        // doesn't keep triggering redraws. Never skip sampling the graph.
+        let (values, width) = match self.kind {
+            SensorKind::Power => ([sensor.value, sensor.low, sensor.avg(), sensor.peak, 0.], 4),
+            SensorKind::Temp => (
+                [
+                    sensor.value,
+                    sensor.low,
+                    sensor.peak,
+                    sensor.high,
+                    sensor.crit,
+                ],
+                5,
+            ),
+        };
+        let bits = values.map(f64::to_bits);
+        if last.numbers == Some(bits) && last.note == sensor.note {
+            return;
+        }
+        let previous = last.numbers.replace(bits);
         let mut changed: [(u32, &dyn gtk::glib::value::ToValue); 7] = [(0, &""); 7];
         let mut count = 0;
-        for (col, text) in cells {
-            let current = self.store.value(iter, *col as i32);
-            if current.get::<Option<&str>>().ok().flatten() != Some(*text) {
-                changed[count] = (*col as u32, text);
+        let name;
+        if last.note != sensor.note {
+            last.note.clone_from(&sensor.note);
+            name = match sensor.note.as_deref() {
+                None | Some("" | "unknown") => sensor.label.clone(),
+                Some(note) => format!("{} ({note})", sensor.label),
+            };
+            changed[count] = (Col::Name as u32, &name);
+            count += 1;
+        }
+        for (i, text) in last.texts.iter_mut().enumerate().take(width) {
+            if previous.is_some_and(|old| old[i] == bits[i]) {
+                continue;
+            }
+            // Different raw readings can still have identical rounded text.
+            let formatted = self.format_value(values[i]);
+            if formatted != *text {
+                *text = formatted.into_owned();
+                changed[count] = (Col::Now as u32 + i as u32, text);
                 count += 1;
             }
         }
-        if let Some(ref style) = style
-            && self
-                .store
-                .value(iter, Col::NowStyle as i32)
-                .get::<i32>()
-                .ok()
-                != Some(*style)
-        {
-            changed[count] = (Col::NowStyle as u32, style);
+        let hot = self.kind == SensorKind::Temp && is_hot(sensor);
+        let style = if hot { cell_style(Ink::Hot, BOLD) } else { 0 };
+        if last.hot != hot {
+            last.hot = hot;
+            changed[count] = (Col::NowStyle as u32, &style);
             count += 1;
         }
         if count != 0 {
-            self.store.set(iter, &changed[..count]);
+            self.store.set(&row.iter, &changed[..count]);
         }
     }
 }

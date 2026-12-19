@@ -146,3 +146,27 @@ fn keeps_raw_mountpoint_bytes_and_distinct_utf8_paths() {
     assert_eq!(json["scans"]["/disk-�"]["entries"][0][0], "utf8");
     assert_eq!(json["raw_scans"][0]["item_count"], 1);
 }
+
+#[test]
+fn preserves_valid_rows_if_a_legacy_cache_needs_the_tolerant_decoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.json");
+    let contents = r#"{"last":"/a","scans":{"/a":{"entries":[["é",-1,true],["broken"],["ok",18446744073709551615,false,5]]},"/b":{"entries":[["b",1,false]]}}}"#;
+    fs::write(&path, contents).unwrap();
+    let data = ScanCache::from_path(&path);
+    assert_eq!(
+        data.get_scan("/a").unwrap().entries,
+        [
+            ScanEntry::new("é", u64::MAX, true),
+            ScanEntry::new("ok", u64::MAX, false)
+        ]
+    );
+    assert_eq!(data.get_scan("/b").unwrap().entries.len(), 1);
+    fs::write(
+        &path,
+        r#"{"last":"/a","scans":{"/a":{"entries":[]}}} trailing"#,
+    )
+    .unwrap();
+    let data = ScanCache::from_path(&path);
+    assert!(data.last.is_none() && data.get_scan("/a").is_none());
+}

@@ -20,6 +20,7 @@ pub(crate) struct DrmMemory {
     clients: HashMap<i32, Candidate>,
     next_discovery: Option<Instant>,
     fdinfo: String,
+    previous: Option<(Instant, EngineCounters)>,
 }
 
 struct Candidate {
@@ -28,7 +29,19 @@ struct Candidate {
     fds: Vec<(PathBuf, PathBuf)>,
 }
 
-type ClientMemory = HashMap<String, HashMap<u64, ProcessGpuMemory>>;
+#[derive(Default)]
+struct Stats {
+    memory: ProcessGpuMemory,
+    engines: HashMap<String, Counter>,
+}
+#[derive(Default, Copy, Clone)]
+struct Counter {
+    ns: u64,
+    capacity: u64,
+}
+type ClientMemory = HashMap<String, HashMap<u64, Stats>>;
+type EngineCounters = HashMap<(String, u64, String), Counter>;
+type Activity = HashMap<String, Vec<(String, u8)>>;
 pub(crate) type DrmProcessMemory = HashMap<String, HashMap<i32, ProcessGpuMemory>>;
 
 impl DrmMemory {
@@ -38,6 +51,7 @@ impl DrmMemory {
             sys_root: sys_root.to_owned(),
             clients: HashMap::new(),
             next_discovery: None,
+            previous: None,
             fdinfo: String::with_capacity(2048),
         }
     }
@@ -50,21 +64,67 @@ impl DrmMemory {
         }
     }
 
-    pub(crate) fn sample_devices(&mut self) -> HashMap<String, ProcessGpuMemory> {
+    pub(crate) fn sample_devices(&mut self) -> (HashMap<String, ProcessGpuMemory>, Activity) {
+        self.sample_at(Instant::now())
+    }
+    fn sample_at(&mut self, now: Instant) -> (HashMap<String, ProcessGpuMemory>, Activity) {
         self.refresh_clients(None);
         let mut global = ClientMemory::new();
         for candidate in self.clients.values() {
-            for (device, clients) in sample_clients(&self.sys_root, candidate, &mut self.fdinfo) {
+            for (device, clients) in
+                sample_clients(&self.sys_root, candidate, &mut self.fdinfo, true)
+            {
                 let merged = global.entry(device).or_default();
                 for (id, memory) in clients {
                     merge_client(merged, id, memory);
                 }
             }
         }
-        global
+        let mut current = EngineCounters::new();
+        let memory = global
             .into_iter()
-            .map(|(device, clients)| (device, sum(clients.into_values())))
-            .collect()
+            .map(|(device, clients)| {
+                let total = sum(clients.into_iter().map(|(id, stats)| {
+                    for (engine, counter) in stats.engines {
+                        current.insert((device.clone(), id, engine), counter);
+                    }
+                    stats.memory
+                }));
+                (device, total)
+            })
+            .collect();
+        let mut usage = Activity::new();
+        if let Some((at, prev)) = &self.previous {
+            let dt = now.duration_since(*at);
+            if !dt.is_zero() && dt <= Duration::from_secs(3) {
+                let mut totals = HashMap::new();
+                for (key, v) in &mut current {
+                    let Some(old) = prev.get(key) else { continue };
+                    if old.capacity != v.capacity || v.capacity == 0 {
+                        continue;
+                    }
+                    let Some(delta) = v.ns.checked_sub(old.ns) else {
+                        // DRM counters can dip temporarily. Preserve the high-water
+                        // mark so the next interval does not count old work again.
+                        v.ns = old.ns;
+                        continue;
+                    };
+                    let fraction = delta as f64 / dt.as_nanos() as f64 / v.capacity as f64;
+                    *totals.entry((&key.0, &key.2)).or_insert(0.) += fraction;
+                }
+                for ((device, engine), value) in totals {
+                    usage
+                        .entry(device.clone())
+                        .or_default()
+                        .push((engine.clone(), (value.min(1.) * 100.).round() as u8));
+                }
+                for list in usage.values_mut() {
+                    list.sort_unstable();
+                }
+            }
+        }
+        self.previous = Some((now, current));
+        (memory, usage)
     }
 
     pub(crate) fn sample_processes(&mut self, rows: &[ProcessRow]) -> DrmProcessMemory {
@@ -78,11 +138,13 @@ impl DrmMemory {
             else {
                 continue;
             };
-            for (device, clients) in sample_clients(&self.sys_root, candidate, &mut self.fdinfo) {
+            for (device, clients) in
+                sample_clients(&self.sys_root, candidate, &mut self.fdinfo, false)
+            {
                 processes
                     .entry(device)
                     .or_default()
-                    .insert(row.pid, sum(clients.into_values()));
+                    .insert(row.pid, sum(clients.into_values().map(|v| v.memory)));
             }
         }
         processes
@@ -153,7 +215,12 @@ fn drm_node(target: &Path) -> Option<&str> {
         .then_some(name)
 }
 
-fn sample_clients(sys_root: &Path, candidate: &Candidate, fdinfo: &mut String) -> ClientMemory {
+fn sample_clients(
+    sys_root: &Path,
+    candidate: &Candidate,
+    fdinfo: &mut String,
+    engines: bool,
+) -> ClientMemory {
     let mut clients = ClientMemory::new();
     if start_ticks_at(&candidate.stat) != Some(candidate.start_ticks) {
         return clients;
@@ -178,14 +245,17 @@ fn sample_clients(sys_root: &Path, candidate: &Candidate, fdinfo: &mut String) -
         {
             continue;
         }
-        if let Some(client) = parse_fdinfo(fdinfo) {
+        if let Some(client) = parse_stats(fdinfo, engines) {
             let device = client.pdev.and_then(pci_bdf).unwrap_or_else(|| {
                 drm_device_id(&sys_root.join("class/drm").join(node).join("device"), node)
             });
             merge_client(
                 clients.entry(device).or_default(),
                 client.client,
-                client.memory,
+                Stats {
+                    memory: client.memory,
+                    engines: client.engines,
+                },
             );
         }
     }
@@ -195,10 +265,16 @@ fn sample_clients(sys_root: &Path, candidate: &Candidate, fdinfo: &mut String) -
     clients
 }
 
-fn merge_client(clients: &mut HashMap<u64, ProcessGpuMemory>, id: u64, usage: ProcessGpuMemory) {
+fn merge_client(clients: &mut HashMap<u64, Stats>, id: u64, usage: Stats) {
     let previous = clients.entry(id).or_default();
-    previous.vram = previous.vram.max(usage.vram);
-    previous.shared = previous.shared.max(usage.shared);
+    previous.memory.vram = previous.memory.vram.max(usage.memory.vram);
+    previous.memory.shared = previous.memory.shared.max(usage.memory.shared);
+    for (engine, counter) in usage.engines {
+        let prev = previous.engines.entry(engine).or_default();
+        if prev.ns <= counter.ns {
+            *prev = counter;
+        }
+    }
 }
 
 fn sum(values: impl IntoIterator<Item = ProcessGpuMemory>) -> ProcessGpuMemory {
@@ -220,9 +296,17 @@ struct FdInfo<'a> {
     pdev: Option<&'a str>,
     client: u64,
     memory: ProcessGpuMemory,
+    engines: HashMap<String, Counter>,
 }
 
+#[cfg(test)]
 fn parse_fdinfo(contents: &str) -> Option<FdInfo<'_>> {
+    parse_stats(contents, false)
+}
+
+fn parse_stats(contents: &str, collect: bool) -> Option<FdInfo<'_>> {
+    let mut engines = HashMap::new();
+    let mut capacities = HashMap::new();
     let mut driver = None;
     let mut client = None;
     let mut pdev = None;
@@ -233,6 +317,18 @@ fn parse_fdinfo(contents: &str) -> Option<FdInfo<'_>> {
             "drm-driver" => driver = Some(value),
             "drm-client-id" => client = value.parse().ok(),
             "drm-pdev" => pdev = Some(value).filter(|addr| !addr.is_empty()),
+            key if collect && key.starts_with("drm-engine-") => {
+                let suffix = &key["drm-engine-".len()..];
+                if let Some(engine) = suffix.strip_prefix("capacity-") {
+                    capacities.insert(engine, value.parse::<u64>().unwrap_or_default());
+                } else if !suffix.is_empty()
+                    && let Some(ns) = value
+                        .strip_suffix(" ns")
+                        .and_then(|v| v.trim().parse().ok())
+                {
+                    engines.insert(suffix.to_owned(), Counter { ns, capacity: 1 });
+                }
+            }
             key => {
                 // drm-memory is AMDGPU's legacy spelling for resident.
                 // drm-total includes allocations with no backing store.
@@ -267,7 +363,13 @@ fn parse_fdinfo(contents: &str) -> Option<FdInfo<'_>> {
             add(&mut memory.shared, Some(bytes));
         }
     }
-    (memory != ProcessGpuMemory::default()).then_some(FdInfo {
+    for (name, capacity) in capacities {
+        if let Some(counter) = engines.get_mut(name) {
+            counter.capacity = capacity;
+        }
+    }
+    (memory != ProcessGpuMemory::default() || !engines.is_empty()).then_some(FdInfo {
+        engines,
         pdev,
         client,
         memory,
@@ -376,7 +478,7 @@ mod tests {
         );
 
         let mut reader = DrmMemory::new(root.path(), root.path());
-        let devices = reader.sample_devices();
+        let (devices, _) = reader.sample_devices();
         assert_eq!(devices["0000:00:02.0"].shared, Some(3 * 1024));
         assert_eq!(devices["0000:03:00.0"].vram, Some(12 * 1024));
         assert_eq!(devices["drm:card5"].vram, Some(24 * 1024));
@@ -389,6 +491,47 @@ mod tests {
         let amd = &processes["0000:03:00.0"];
         assert_eq!(amd[&10].vram, Some(12 * 1024));
         assert_eq!(amd[&10].shared, Some(1024));
+    }
+
+    #[test]
+    fn engine_estimates_deduplicate_shared_clients_and_skip_resets_and_gaps() {
+        let root = tempfile::tempdir().unwrap();
+        let a = process(root.path(), 10, 100);
+        let b = process(root.path(), 20, 200);
+        let record = |client, ns| {
+            format!(
+                "drm-driver: i915\ndrm-client-id: {client}\ndrm-pdev: 0000:00:02.0\ndrm-engine-render: {ns} ns\ndrm-engine-capacity-render: 2\n"
+            )
+        };
+        for base in [&a, &b] {
+            fd(base, 3, "/dev/dri/renderD128", &record(1, 0));
+        }
+        fd(&b, 4, "/dev/dri/renderD128", &record(2, 0));
+        let mut reader = DrmMemory::new(root.path(), root.path());
+        let now = Instant::now();
+        assert!(reader.sample_at(now).1.is_empty());
+        for base in [&a, &b] {
+            fs::write(base.join("fdinfo/3"), record(1, 500_000_000)).unwrap();
+        }
+        fs::write(b.join("fdinfo/4"), record(2, 100_000_000)).unwrap();
+        assert_eq!(
+            reader.sample_at(now + Duration::from_secs(1)).1["0000:00:02.0"],
+            [("render".into(), 30)]
+        );
+        for base in [&a, &b] {
+            fs::write(base.join("fdinfo/3"), record(1, 10)).unwrap();
+        }
+        fs::write(b.join("fdinfo/4"), record(2, 10)).unwrap();
+        assert!(reader.sample_at(now + Duration::from_secs(2)).1.is_empty());
+        for base in [&a, &b] {
+            fs::write(base.join("fdinfo/3"), record(1, 600_000_000)).unwrap();
+        }
+        fs::write(b.join("fdinfo/4"), record(2, 200_000_000)).unwrap();
+        assert_eq!(
+            reader.sample_at(now + Duration::from_secs(3)).1["0000:00:02.0"],
+            [("render".into(), 10)]
+        );
+        assert!(reader.sample_at(now + Duration::from_secs(9)).1.is_empty());
     }
 
     #[test]

@@ -139,13 +139,23 @@ fn unescape_mount(field: &[u8]) -> PathBuf {
 }
 
 fn partition(device: PathBuf, mountpoint: PathBuf, fstype: &str, stat: StatVfs) -> Partition {
-    let total = stat.f_blocks * stat.f_frsize;
-    let used = (stat.f_blocks - stat.f_bfree) * stat.f_frsize;
-    let free = stat.f_bavail * stat.f_frsize;
-    let percent = if used + free == 0 {
+    // An overdrawn allocation can expose a negative f_bavail in an unsigned field.
+    let total = stat.f_blocks.saturating_mul(stat.f_frsize);
+    let used = stat
+        .f_blocks
+        .saturating_sub(stat.f_bfree)
+        .saturating_mul(stat.f_frsize);
+    let available = if stat.f_bavail > i64::MAX as u64 {
+        0
+    } else {
+        stat.f_bavail.min(stat.f_bfree).min(stat.f_blocks)
+    };
+    let free = available.saturating_mul(stat.f_frsize);
+    let usable = used.saturating_add(free);
+    let percent = if usable == 0 {
         0.0
     } else {
-        used as f64 / (used + free) as f64 * 100.0
+        used as f64 / usable as f64 * 100.0
     };
     let mount_id = mount_id(CWD, &mountpoint, AtFlags::empty());
     Partition {
@@ -461,5 +471,22 @@ mod tests {
             entry_stat(&fd, c"missing", FileType::Unknown, device).unwrap_err(),
             Errno::NOENT
         );
+    }
+    #[test]
+    fn inconsistent_filesystem_counters_never_inflate_free_or_used_space() {
+        let mut stats = fs::statvfs(".").unwrap();
+        stats.f_frsize = 4096;
+        stats.f_blocks = 100;
+        stats.f_bfree = 20;
+        stats.f_bavail = u64::MAX;
+        let p = partition("disk".into(), ".".into(), "ext4", stats);
+        assert_eq!((p.used, p.free, p.percent), (80 * 4096, 0, 100.));
+        let mut stats = fs::statvfs(".").unwrap();
+        stats.f_blocks = 100;
+        stats.f_frsize = 4096;
+        stats.f_bfree = 101;
+        stats.f_bavail = 101;
+        let p = partition("disk".into(), ".".into(), "ext4", stats);
+        assert!(p.used <= p.total && p.free <= p.total);
     }
 }

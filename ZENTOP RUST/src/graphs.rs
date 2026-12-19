@@ -123,6 +123,7 @@ struct HistoryState {
     data: Vec<[f64; HISTORY_LEN]>,
     count: usize,
     head: usize,
+    last_second: Option<i64>,
     y_max: f64,
     auto_scale: bool,
     min_top: f64,
@@ -157,6 +158,7 @@ impl HistoryGraph {
             roles,
             count: 0,
             head: 0,
+            last_second: None,
             y_max,
             auto_scale,
             min_top: 1.0,
@@ -209,15 +211,47 @@ impl HistoryGraph {
     }
 
     pub fn push(&self, values: &[f64]) {
+        self.push_steps(values, 1);
+    }
+
+    pub(crate) fn reset(&self) {
         let mut state = self.state.borrow_mut();
-        let head = state.head;
-        for (series, value) in state.data.iter_mut().zip(values) {
-            series[head] = *value;
+        state.slide.stop();
+        state.count = 0;
+        state.head = 0;
+        state.last_second = None;
+        state.limits = None;
+        state.shown = (f64::NAN, f64::NAN);
+        state.from = state.shown;
+        self.widget.queue_draw();
+    }
+
+    pub(crate) fn push_second(&self, values: &[f64], second: i64) {
+        let previous = self.state.borrow_mut().last_second.replace(second);
+        let steps = previous.map_or(1, |old| {
+            (second - old).clamp(0, HISTORY_LEN as i64) as usize
+        });
+        self.push_steps(values, steps);
+    }
+
+    fn push_steps(&self, values: &[f64], steps: usize) {
+        let mut state = self.state.borrow_mut();
+        // Repeated page switches within one second replace that point.
+        // A hidden page leaves gaps instead of joining unrelated readings.
+        for offset in 0..steps.saturating_sub(1) {
+            let slot = (state.head + offset) % HISTORY_LEN;
+            for series in &mut state.data {
+                series[slot] = f64::NAN;
+            }
+        }
+        state.head = (state.head + steps) % HISTORY_LEN;
+        state.count = (state.count + steps).min(HISTORY_LEN);
+        let head = (state.head + HISTORY_LEN - 1) % HISTORY_LEN;
+        for (i, series) in state.data.iter_mut().enumerate() {
+            series[head] = values.get(i).copied().unwrap_or(f64::NAN);
         }
         state.limits = None;
-        state.head = (head + 1) % HISTORY_LEN;
-        state.count = (state.count + 1).min(HISTORY_LEN);
-        if self.theme.borrow().upgraded {
+        if steps == 1 && self.theme.borrow().upgraded {
             state.from = state.shown;
             state.slide.start();
         } else {
@@ -350,38 +384,36 @@ impl HistoryState {
     fn draw_lines(&self, cr: &cairo::Context, theme: &ThemeColors, points: &Plot) {
         for (series, role) in self.roles.iter().enumerate() {
             let color = theme.get_role(role);
-            cr.new_path();
-            let mut pen = false;
-            let mut first = None;
-            let mut last = 0;
-            for i in 0..self.count {
-                let value = self.at(series, i);
-                if value.is_nan() {
-                    pen = false;
-                    continue;
-                }
-                let (x, y) = (points.x(i), points.y(value));
-                if pen {
-                    cr.line_to(x, y);
-                } else {
-                    cr.move_to(x, y);
-                }
-                pen = true;
-                first.get_or_insert(i);
-                last = i;
-            }
-            let Some(first) = first else { continue };
-            set_rgb(cr, color, 1.0);
             cr.set_line_width(1.5);
-            if self.fill {
-                let _ = cr.stroke_preserve();
-                cr.line_to(points.x(last), points.h);
-                cr.line_to(points.x(first), points.h);
-                cr.close_path();
-                set_rgb(cr, color, 0.16);
-                let _ = cr.fill();
-            } else {
-                let _ = cr.stroke();
+            let mut first = None;
+            for i in 0..=self.count {
+                let value = if i < self.count {
+                    self.at(series, i)
+                } else {
+                    f64::NAN
+                };
+                if value.is_finite() {
+                    let (x, y) = (points.x(i), points.y(value));
+                    if first.is_some() {
+                        cr.line_to(x, y);
+                    } else {
+                        cr.new_path();
+                        cr.move_to(x, y);
+                        first = Some(x);
+                    }
+                } else if let Some(start) = first.take() {
+                    set_rgb(cr, color, 1.0);
+                    if self.fill {
+                        let _ = cr.stroke_preserve();
+                        cr.line_to(points.x(i - 1), points.h);
+                        cr.line_to(start, points.h);
+                        cr.close_path();
+                        set_rgb(cr, color, 0.16);
+                        let _ = cr.fill();
+                    } else {
+                        let _ = cr.stroke();
+                    }
+                }
             }
         }
     }
@@ -566,6 +598,21 @@ impl PieGraph {
         &self.area
     }
 
+    pub(crate) fn connect_slice(&self, jump: Rc<dyn Fn(usize)>) {
+        self.area.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
+        let state = self.state.clone();
+        self.area.connect_button_press_event(move |area, event| {
+            if event.button() != 1 {
+                return glib::Propagation::Proceed;
+            }
+            let index = state.borrow().hit(area, event.position());
+            if let Some(i) = index {
+                jump(i);
+            }
+            glib::Propagation::Stop
+        });
+    }
+
     pub fn set_slices(&self, data: Vec<Slice>) {
         let mut state = self.state.borrow_mut();
         let progress = state.morph.progress();
@@ -596,6 +643,46 @@ impl PieGraph {
 }
 
 impl PieState {
+    fn shares<'a>(
+        motion: &Motion,
+        from: &'a [f64],
+        to: &'a [f64],
+        upgraded: bool,
+    ) -> impl Fn(usize) -> f64 + 'a {
+        let progress = upgraded.then(|| motion.progress());
+        move |i: usize| {
+            let target = to[i];
+            progress.map_or(target, |progress| {
+                let from = from[i];
+                from + (target - from) * progress
+            })
+        }
+    }
+
+    fn hit(&self, area: &gtk::DrawingArea, (x, y): (f64, f64)) -> Option<usize> {
+        let w = f64::from(area.allocated_width());
+        let h = f64::from(area.allocated_height());
+        let (x, y) = (x - w / 2.0, y - h / 2.0);
+        let r = (w.min(h) / 2.0 - 12.0).max(1.0);
+        if !(r * 0.58..=r).contains(&x.hypot(y)) {
+            return None;
+        }
+        let share = Self::shares(
+            &self.morph,
+            &self.share_from,
+            &self.share_to,
+            self.theme.borrow().upgraded,
+        );
+        let mut turn = (y.atan2(x) / (2.0 * PI) + 0.25).rem_euclid(1.0);
+        for (i, slice) in self.slices.iter().enumerate() {
+            turn -= share(i);
+            if turn < 0.0 {
+                return (!slice.other).then_some(i);
+            }
+        }
+        None
+    }
+
     fn draw(&mut self, area: &gtk::DrawingArea, cr: &cairo::Context) {
         if self.slices.is_empty() {
             return;
@@ -607,15 +694,12 @@ impl PieState {
         let radius = (width.min(height) / 2.0 - 12.0).max(1.0);
         let inner = radius * 0.58;
 
-        let progress = theme.upgraded.then(|| self.morph.progress());
-        let share = |i: usize| {
-            let target = self.share_to[i];
-            progress.map_or(target, |progress| {
-                let from = self.share_from[i];
-                from + (target - from) * progress
-            })
-        };
-
+        let share = Self::shares(
+            &self.morph,
+            &self.share_from,
+            &self.share_to,
+            theme.upgraded,
+        );
         let mut a = -PI / 2.0;
         for i in 0..self.slices.len() {
             let b = a + share(i) * 2.0 * PI;

@@ -1,9 +1,11 @@
+mod inspector;
 use crate::{
     native,
     process_scan::{ProcessRow, start_ticks},
     util::{AppContext, fmt, ui},
 };
 use gtk::{gdk, gio, glib, prelude::*};
+use inspector::Inspector;
 use rustix::{
     fd::OwnedFd,
     io::Errno,
@@ -13,6 +15,7 @@ use rustix::{
     },
     thread::CpuSet,
 };
+use std::cell::RefCell;
 use std::{ffi::OsStr, fs, path::Path, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -31,6 +34,7 @@ impl Target {
 pub struct ProcessActions {
     ctx: Rc<AppContext>,
     changed: Rc<dyn Fn()>,
+    inspector: Rc<RefCell<Option<Inspector>>>,
 }
 
 impl ProcessActions {
@@ -38,6 +42,7 @@ impl ProcessActions {
         Self {
             ctx,
             changed: Rc::new(changed),
+            inspector: Rc::default(),
         }
     }
 
@@ -409,6 +414,12 @@ impl ProcessActions {
         unsafe { dialog.destroy() };
     }
 
+    pub(crate) fn observe(&self, rows: &[ProcessRow]) {
+        if let Some(i) = self.inspector.borrow_mut().as_mut() {
+            i.update(rows);
+        }
+    }
+
     fn properties_dialog(&self, target: Target, row: &ProcessRow) {
         if !self.check_target(target) {
             return;
@@ -434,6 +445,9 @@ impl ProcessActions {
             |_| "N/A".into(),
             |entries| entries.filter_map(Result::ok).count().to_string(),
         );
+        if !self.check_target(target) {
+            return;
+        }
         let fields = [
             ("PID", pid.to_string()),
             ("Name", row.name.to_string()),
@@ -465,7 +479,7 @@ impl ProcessActions {
             gtk::DialogFlags::MODAL,
             &[("Close", gtk::ResponseType::Close)],
         );
-        dialog.set_default_size(440, 340);
+        dialog.set_default_size(560, 590);
         let content = dialog.content_area();
         content.set_border_width(16);
         let grid = gtk::Grid::new();
@@ -475,14 +489,24 @@ impl ProcessActions {
             let key = ui::label(key, "props-key", 0.0);
             let value = ui::label(value, "props-value", 0.0);
             value.set_wrap(true);
+            value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             value.set_max_width_chars(42);
             value.set_selectable(true);
             grid.attach(&key, 0, row as i32, 1, 1);
             grid.attach(&value, 1, row as i32, 1, 1);
         }
-        content.add(&grid);
+        content.set_spacing(7);
+        let details = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        details.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        details.set_min_content_height(120);
+        details.add(&grid);
+        content.pack_start(&details, true, true, 0);
+        let mut inspector = Inspector::new(&self.ctx, target, &content, executable.as_deref());
+        inspector.update(std::slice::from_ref(row));
+        self.inspector.replace(Some(inspector));
         dialog.show_all();
         dialog.run();
+        self.inspector.take();
         // SAFETY: the dialog and its children are no longer used.
         unsafe { dialog.destroy() };
     }

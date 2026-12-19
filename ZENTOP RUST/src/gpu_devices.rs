@@ -1,5 +1,5 @@
 use crate::{
-    gpu_memory::{GpuDeviceMemory, GpuMemoryUsage, ProcessGpuMemory},
+    gpu_memory::{Activity, GpuDeviceMemory, GpuMemoryUsage, ProcessGpuMemory},
     hw_info::HwInfo,
     nvml::{Nvml, NvmlDevice},
     proc_reader::ProcReader,
@@ -27,6 +27,8 @@ pub(crate) struct GpuDevices {
 struct Device {
     name: String,
     driver: String,
+    runtime: Option<PathBuf>,
+    busy: Option<ProcReader>,
     vram: Option<MemoryFiles>,
     shared: Option<MemoryFiles>,
     nvidia: Option<NvmlDevice>,
@@ -63,7 +65,11 @@ impl GpuDevices {
         self.devices
             .iter()
             .filter_map(|(id, device)| {
-                let rows = device.nvidia.as_ref()?.processes()?;
+                let gpu = device.nvidia.as_ref()?;
+                if device.suspended() {
+                    return None;
+                }
+                let rows = gpu.processes()?;
                 Some((id.clone(), rows))
             })
             .collect()
@@ -73,19 +79,35 @@ impl GpuDevices {
         self.refresh_inventory();
         let mut devices = Vec::with_capacity(self.devices.len());
         for (id, device) in &mut self.devices {
-            let vram = device
+            let mut sample = GpuDeviceMemory {
+                id: id.clone(),
+                name: device.name.clone(),
+                driver: device.driver.clone(),
+                activity: Activity::Suspended,
+                vram: None,
+                shared: None,
+                observed: ProcessGpuMemory::default(),
+            };
+            if device.suspended() {
+                devices.push(sample);
+                continue;
+            }
+            let busy = device
+                .nvidia
+                .as_ref()
+                .and_then(NvmlDevice::busy)
+                .or_else(|| {
+                    let value = read_counter(device.busy.as_mut()?)?;
+                    (value <= 100).then_some(value as u8)
+                });
+            sample.activity = busy.map_or(Activity::Unavailable, Activity::Busy);
+            sample.vram = device
                 .nvidia
                 .as_ref()
                 .and_then(NvmlDevice::memory)
                 .or_else(|| device.vram.as_mut().and_then(MemoryFiles::sample));
-            devices.push(GpuDeviceMemory {
-                id: id.clone(),
-                name: device.name.clone(),
-                driver: device.driver.clone(),
-                vram,
-                shared: device.shared.as_mut().and_then(MemoryFiles::sample),
-                observed: ProcessGpuMemory::default(),
-            });
+            sample.shared = device.shared.as_mut().and_then(MemoryFiles::sample);
+            devices.push(sample);
         }
         devices
     }
@@ -123,6 +145,9 @@ impl GpuDevices {
                         .hardware
                         .device_name(&path)
                         .unwrap_or_else(|| format!("{driver} ({card})")),
+                    runtime: Some(path.join("power/runtime_status")),
+                    busy: (driver == "amdgpu" && path.join("gpu_busy_percent").is_file())
+                        .then(|| ProcReader::new(path.join("gpu_busy_percent"), 32)),
                     driver,
                     vram: MemoryFiles::new(&path, "vram"),
                     // The GTT budget is for GPU-accessible system RAM.
@@ -133,6 +158,13 @@ impl GpuDevices {
         }
 
         // Fixtures use isolated sysfs roots and must not enumerate real GPUs.
+        if self
+            .devices
+            .values()
+            .any(|d| d.driver.starts_with("nvidia") && d.suspended())
+        {
+            return;
+        }
         if self.sys_root == Path::new("/sys") && self.nvml.is_none() {
             self.nvml = Nvml::open();
         }
@@ -148,9 +180,16 @@ impl GpuDevices {
                 .or_else(|| device.uuid())
                 .unwrap_or_else(|| format!("nvidia{index}"));
             let name = device.name().unwrap_or_else(|| "NVIDIA GPU".into());
-            let gpu = self.devices.entry(id).or_insert_with(|| Device {
+            let gpu = self.devices.entry(id.clone()).or_insert_with(|| Device {
                 name: name.clone(),
                 driver: "nvidia".into(),
+                runtime: Some(
+                    self.sys_root
+                        .join("bus/pci/devices")
+                        .join(&id)
+                        .join("power/runtime_status"),
+                ),
+                busy: None,
                 vram: None,
                 shared: None,
                 nvidia: None,
@@ -158,6 +197,15 @@ impl GpuDevices {
             gpu.name = name;
             gpu.nvidia = Some(device);
         }
+    }
+}
+
+impl Device {
+    fn suspended(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .is_some_and(|s| matches!(s.trim(), "suspended" | "suspending" | "resuming"))
     }
 }
 
@@ -245,6 +293,24 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn amdgpu_busy_preserves_zero_and_skips_suspended_devices() {
+        let sys = tempfile::tempdir().unwrap();
+        let path = card(sys.path(), "card0", "0000:04:00.0", "amdgpu");
+        fs::create_dir_all(path.join("power")).unwrap();
+        let mut sampler = GpuDevices::new(sys.path());
+        for (state, value, expected) in [
+            ("suspended", "40", Activity::Suspended),
+            ("active", "0", Activity::Busy(0)),
+            ("active", "47", Activity::Busy(47)),
+            ("active", "105", Activity::Unavailable),
+        ] {
+            fs::write(path.join("power/runtime_status"), state).unwrap();
+            fs::write(path.join("gpu_busy_percent"), value).unwrap();
+            assert_eq!(sampler.sample_devices()[0].activity, expected);
+        }
     }
 
     #[test]

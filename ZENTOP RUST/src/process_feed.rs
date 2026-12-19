@@ -68,14 +68,20 @@ impl Worker {
     }
 }
 
+#[derive(Default)]
+struct Pending {
+    in_flight: Rc<Cell<bool>>,
+    dispatch: Option<JoinHandle<()>>,
+}
+
 /// Run the shared Processes and Pie Graph scan off the GTK thread, and
 /// deliver rows to the creating thread's GLib context at idle priority.
 pub struct ProcessFeed {
     context: MainContext,
     on_rows: Rc<dyn Fn(Vec<ProcessRow>)>,
-    in_flight: Rc<Cell<bool>>,
+    rows: Pending,
+    devices: Pending,
     worker: Option<Worker>,
-    dispatch: Option<JoinHandle<()>>,
     closed: bool,
 }
 
@@ -84,9 +90,9 @@ impl ProcessFeed {
         Self {
             context: MainContext::ref_thread_default(),
             on_rows: Rc::new(on_rows),
-            in_flight: Rc::new(Cell::new(false)),
+            rows: Pending::default(),
+            devices: Pending::default(),
             worker: None,
-            dispatch: None,
             closed: false,
         }
     }
@@ -121,7 +127,18 @@ impl ProcessFeed {
         request: impl FnOnce(oneshot::Sender<T>) -> Request,
         on_reply: impl FnOnce(T) + 'static,
     ) -> bool {
-        if self.closed || self.in_flight.get() {
+        if self.closed {
+            return false;
+        }
+        // Both views share one worker. Coalesce like requests, but keep the
+        // first request for a different view during a tab switch.
+        let (reply, response) = oneshot::channel();
+        let request = request(reply);
+        let pending = match &request {
+            Request::Gpu(_) => &mut self.devices,
+            Request::Processes { .. } | Request::Pie(_) => &mut self.rows,
+        };
+        if pending.in_flight.get() {
             return false;
         }
         if self.worker.is_none() {
@@ -134,21 +151,20 @@ impl ProcessFeed {
             }
         }
 
-        let (reply, response) = oneshot::channel();
         let worker = self
             .worker
             .as_ref()
             .expect("worker started before dispatch");
-        if worker.requests.send(request(reply)).is_err() {
+        if worker.requests.send(request).is_err() {
             if let Some(worker) = self.worker.take() {
                 worker.stop();
             }
             return false;
         }
 
-        self.in_flight.set(true);
-        let in_flight = self.in_flight.clone();
-        self.dispatch = Some(self.context.spawn_local_with_priority(
+        pending.in_flight.set(true);
+        let in_flight = pending.in_flight.clone();
+        pending.dispatch = Some(self.context.spawn_local_with_priority(
             Priority::DEFAULT_IDLE,
             async move {
                 let result = response.await;
@@ -163,13 +179,15 @@ impl ProcessFeed {
 
     pub fn shutdown(&mut self) {
         self.closed = true;
-        if let Some(dispatch) = self.dispatch.take() {
-            dispatch.abort();
+        for pending in [&mut self.rows, &mut self.devices] {
+            if let Some(dispatch) = pending.dispatch.take() {
+                dispatch.abort();
+            }
+            pending.in_flight.set(false);
         }
         if let Some(worker) = self.worker.take() {
             worker.stop();
         }
-        self.in_flight.set(false);
     }
 }
 
@@ -213,6 +231,44 @@ mod tests {
                         thread::sleep(Duration::from_millis(1));
                     }
                 }
+            })
+            .unwrap();
+    }
+    #[test]
+    fn switching_to_gpu_and_back_retains_one_request_per_view() {
+        let context = MainContext::new();
+        context
+            .with_thread_default(|| {
+                let rows = Rc::new(Cell::new(0));
+                let gpu = Rc::new(Cell::new(0));
+                let seen = rows.clone();
+                let mut feed = ProcessFeed::new(move |_| seen.set(seen.get() + 1));
+                for round in 1..=2 {
+                    let seen = gpu.clone();
+                    if round == 1 {
+                        assert!(feed.request());
+                    }
+                    assert!(feed.request_gpu(move |_| seen.set(seen.get() + 1)));
+                    if round == 2 {
+                        assert!(feed.request());
+                    }
+                    assert!(!feed.request_gpu(|_| panic!("duplicate GPU request")));
+                    assert!(!feed.request());
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while rows.get() < round || gpu.get() < round {
+                        assert!(Instant::now() < deadline);
+                        if !context.iteration(false) {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                }
+                assert!(feed.request_gpu(|_| panic!("GPU reply after shutdown")));
+                assert!(feed.request());
+                feed.shutdown();
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert_eq!(rows.get(), 2);
             })
             .unwrap();
     }

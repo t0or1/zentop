@@ -24,6 +24,7 @@ pub mod tab_sensors;
 pub mod tab_themes;
 pub mod table_text;
 pub mod theme;
+mod trace;
 pub mod util;
 pub mod version;
 pub mod widgets;
