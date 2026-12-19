@@ -52,7 +52,5 @@ class SamplesTest {
     @Test fun unsupportedIsNotZero() {
         assertEquals("—", bytes(null))
         assertEquals("—", degrees(null))
-        assertEquals("CPU  —", hudText(Reading(), setOf("CPU")))
-        assertEquals("BAT  47%", hudText(Reading(battery = 47), setOf("Battery")))
     }
 }

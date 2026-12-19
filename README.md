@@ -2,7 +2,7 @@
 
 A native Linux system monitor written in Rust with GTK3. It reads `/proc` and `/sys` directly, with no Python and no psutil.
 
-The [Android preview](ZENTOP%20ANDROID/README.md) is a separate native app for Android 10+ with an optional Shizuku process reader. [Download the Android alpha](https://github.com/t0or1/zentop/releases/tag/android-v0.1.0-alpha.1).
+The [Android preview](ZENTOP%20ANDROID/README.md) is a separate native app for Android 10+ with an optional Shizuku process reader. [Download the Android alpha](https://github.com/t0or1/zentop/releases/tag/android-v0.1.0-alpha.2).
 
 ## Look
 

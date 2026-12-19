@@ -41,10 +41,19 @@ class DashboardTest {
         ui.onNodeWithText("Start Shizuku first").assertExists()
         tab("FILES")
         ui.onNodeWithText("Choose folder").assertIsDisplayed()
-        tab("HUD")
-        ui.onNodeWithText("GAMING HUD").assertIsDisplayed()
-        ui.onNodeWithText("CPU").performClick()
-        ui.onNodeWithText("CPU  —", substring = true).assertExists()
+        ui.onNodeWithText("HUD").assertDoesNotExist()
+        tab("THEMES")
+        ui.onNodeWithText("RENDERING").assertIsDisplayed()
+    }
+
+    @Test fun noOverlayPermissionsOrService() {
+        val app = ui.activity.application
+        val info = app.packageManager.getPackageInfo(app.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS or android.content.pm.PackageManager.GET_SERVICES)
+        val removed = setOf("SYSTEM_ALERT_WINDOW", "POST_NOTIFICATIONS", "FOREGROUND_SERVICE",
+            "FOREGROUND_SERVICE_SPECIAL_USE").map { "android.permission.$it" }
+        Assert.assertTrue(info.requestedPermissions.orEmpty().none { it in removed })
+        Assert.assertTrue(info.services.orEmpty().none { it.name.endsWith(".HudService") })
     }
 
     @Test fun processReaderPauseAndDisconnect() {

@@ -42,7 +42,9 @@ fun Context.open(intent: Intent) {
 fun Dashboard(app: Zentop, activity: MainActivity) {
     var index by remember { mutableIntStateOf(app.prefs.getInt("palette", 0).coerceIn(palettes.indices)) }
     var motion by remember { mutableStateOf(app.prefs.getBoolean("motion", false)) }
-    var page by rememberSaveable { mutableStateOf("RESOURCES") }
+    val tabs = listOf("RESOURCES", "APPS", "PROCESSES", "FILES", "THEMES")
+    var selection by rememberSaveable { mutableStateOf(tabs.first()) }
+    val page = selection.takeIf { it in tabs } ?: tabs.first()
     var count by remember { mutableIntStateOf(0) }
     var credits by remember { mutableStateOf(false) }
     val p = palettes[index]
@@ -54,12 +56,11 @@ fun Dashboard(app: Zentop, activity: MainActivity) {
         }
     }
     LifecycleStartEffect(Unit) {
-        app.visible = true
         if (app.prefs.getBoolean("advanced", false) && app.advanced.reader.value == null &&
             rikka.shizuku.Shizuku.pingBinder() && runCatching {
                 rikka.shizuku.Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
             }.getOrDefault(false)) app.advanced.connect()
-        onStopOrDispose { app.visible = false; if (!HudService.running.value) app.advanced.close() }
+        onStopOrDispose { app.advanced.close() }
     }
     CompositionLocalProvider(LocalColors provides p, LocalUpgraded provides motion) {
         Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding()) {
@@ -75,11 +76,10 @@ fun Dashboard(app: Zentop, activity: MainActivity) {
                 Spacer(Modifier.weight(1f))
                 Header(app)
             }
-            val tabs = listOf("RESOURCES", "APPS", "PROCESSES", "FILES", "HUD", "THEMES")
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 for (tab in tabs) {
                     val selected = tab == page
-                    Box(Modifier.width(IntrinsicSize.Max).clickable { page = tab }.heightIn(min = 48.dp)) {
+                    Box(Modifier.width(IntrinsicSize.Max).clickable { selection = tab }.heightIn(min = 48.dp)) {
                         Label(tab, Modifier.align(Alignment.Center).padding(horizontal = 14.dp),
                             if (selected) p.ink else p.muted, 12, true, spacing = .6f)
                         if (selected) Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(p.accent))
@@ -93,7 +93,6 @@ fun Dashboard(app: Zentop, activity: MainActivity) {
                     "APPS" -> Apps(app)
                     "PROCESSES" -> Processes(app)
                     "FILES" -> Files(app)
-                    "HUD" -> HudSettings(app)
                     "THEMES" -> Themes(index, motion) { i, m ->
                         index = i
                         motion = m

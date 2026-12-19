@@ -8,10 +8,9 @@ Android 10+ (API 29). This is a separate Kotlin / Jetpack Compose app, with the 
 * **Apps** uses Android's optional Usage Access to rank recent foreground usage with a pie chart. Estimates use Android's aggregate buckets and may cross midnight. Select an entry to open Android's app settings for management. Package names are used if labels are unavailable.
 * **Processes** optionally connects to an already running Shizuku service. Grant access explicitly. The read-only service returns available CPU counters, thermal zones and process statistics. Sort by CPU or RSS, search by name or PID, pause sampling or tap a process for details. 100% equals one core. RSS includes shared pages. PID and start time identify each process. A disconnected service leaves the standard pages available.
 * **Files** uses the Android folder picker. It compares logical file sizes grouped by immediate child, with a 50,000-entry cap. A missing size or a truncated scan is flagged. The app does not ask for all-files access.
-* **HUD** is opt-in. Allow display over other apps and, on Android 13+, notifications. Choose fields, corner, opacity and size. Stop it from the notification, the HUD page or by turning off the screen. Some games hide overlays. Battery temperature is distinct from CPU temperature. No estimates of another game's FPS, GPU load or VRAM are shown.
 * **Themes** groups the dark and light palettes. Tap the ZENTOP wordmark five times to open the credits. The Steam link opens in an external handler only when tapped.
 
-Access to usage statistics, Shizuku and the overlay is optional. No Internet permission, analytics, persistent measurement logs or automatic startup. The launcher shows the last palette and refresh preferences. No background sampling unless you explicitly start the HUD. Missing readings show a dash or are omitted. Sensor availability varies by device and vendor.
+Usage access and Shizuku are optional. No Internet permission, analytics, persistent measurement logs or automatic startup. The launcher shows the last palette and refresh preferences. Sampling stops when the app leaves the screen. Missing readings show a dash or are omitted. Sensor availability varies by device and vendor.
 
 ## Build and tests
 
@@ -32,6 +31,6 @@ Use a dedicated test device with USB debugging for Macrobenchmark. The benchmark
 ./gradlew :benchmark:connectedBenchmarkAndroidTest
 ```
 
-For the regular app, use `adb shell dumpsys meminfo io.github.t0or1.zentop` to record PSS. Measure process CPU over a steady 60-second interval in Performance mode at a 2-second refresh. Compare visible Resources, background without HUD and running HUD. Check permission denial, screen-off, rotation, service loss and reconnect on a real device before treating the preview as stable.
+For the regular app, use `adb shell dumpsys meminfo io.github.t0or1.zentop` to record PSS. Measure process CPU over a steady 60-second interval in Performance mode at a 2-second refresh. Compare Resources on screen with the app in the background. Check permission denial, screen-off, rotation, service loss and reconnect on a real device before treating the preview as stable.
 
 This preview has no physical-device performance claims. It uses the repository license, with Inter under the bundled OFL. See the [Shizuku API](https://github.com/RikkaApps/Shizuku-API) for the optional service.

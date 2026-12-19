@@ -12,7 +12,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 class Zentop : Application() {
-    var visible = false
     val prefs by lazy { getSharedPreferences("display", MODE_PRIVATE) }
     val advanced by lazy { Advanced(this) }
     val processes = MutableStateFlow(false)
