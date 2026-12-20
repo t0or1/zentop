@@ -49,6 +49,17 @@ class SamplesTest {
         assertEquals(55, top.sumOf { it.size })
         assertTrue(slices(listOf(Tile("empty", 0))).isEmpty())
     }
+    @Test fun storageSeparatesReservedFromUsed() {
+        val disk = storage(1000, 600, 530)!!
+        assertEquals(400L, disk.used)
+        assertEquals(530L, disk.available)
+        assertEquals(70L, disk.reserved)
+        assertEquals(0L, storage(1000, 0, 0)!!.reserved)
+        assertNull(storage(0, 0, 0))
+        assertNull(storage(1000, 900, 950))
+        assertNull(storage(1000, 1200, 800))
+    }
+
     @Test fun unsupportedIsNotZero() {
         assertEquals("—", bytes(null))
         assertEquals("—", degrees(null))

@@ -1,5 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
+    <queries>
+        <!-- Resolve labels for launchable apps in usage history. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
+    </queries>
     <application android:name=".Zentop" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/private_data" android:label="ZENTOP" android:icon="@drawable/logo"
         android:theme="@style/Launch" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true">

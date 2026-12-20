@@ -3,6 +3,7 @@ package io.github.t0or1.zentop
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
 import android.provider.Settings
@@ -45,6 +46,15 @@ private fun Search(query: String, update: (String) -> Unit) {
 private fun Zentop.allowed() = getSystemService(AppOpsManager::class.java)
     .checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
 
+internal fun PackageManager.usageLabel(pkg: String): String = try {
+    getApplicationLabel(getApplicationInfo(pkg, 0)).toString().lineSequence()
+        .first().trim().takeIf { it.isNotEmpty() } ?: pkg
+} catch (_: PackageManager.NameNotFoundException) {
+    pkg
+} catch (_: SecurityException) {
+    pkg
+}
+
 private fun Zentop.usage(): List<Usage> {
     val end = System.currentTimeMillis()
     val start = Calendar.getInstance().apply {
@@ -56,9 +66,7 @@ private fun Zentop.usage(): List<Usage> {
     return getSystemService(UsageStatsManager::class.java).queryAndAggregateUsageStats(start, end)
         .values.filter { it.totalTimeInForeground > 0 && it.lastTimeUsed >= start }.map { row ->
             val pkg = row.packageName
-            val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
-                .getOrDefault(pkg)
-            Usage(pkg, label, row.totalTimeInForeground, row.lastTimeUsed)
+            Usage(pkg, packageManager.usageLabel(pkg), row.totalTimeInForeground, row.lastTimeUsed)
         }
 }
 

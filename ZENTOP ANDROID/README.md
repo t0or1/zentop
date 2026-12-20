@@ -1,14 +1,14 @@
 # ZENTOP for Android · preview
 
-Android 10+ (API 29). This is a separate Kotlin / Jetpack Compose app, with the six desktop palettes, Inter, Performance and Upgraded rendering. The Linux build and installer are unchanged. Swipe the tab strip horizontally on narrow screens.
+Android 10+ (API 29). This is a separate Kotlin / Jetpack Compose app, with the six desktop palettes, Inter, Performance and Upgraded rendering. The Linux build and installer are unchanged. The five tabs share the width evenly. Swipe the strip if the text would otherwise be clipped.
 
 ## What works
 
-* **Resources** samples memory, overall network rates, internal storage, battery level, battery temperature, battery current and thermal status. Select a 1, 2 or 5 second refresh. Memory refreshes at most once every 5 seconds. Storage refreshes once per minute. Graphs retain up to 60 seconds in memory. Changing the sampling mode restarts the history.
-* **Apps** uses Android's optional Usage Access to rank recent foreground usage with a pie chart. Estimates use Android's aggregate buckets and may cross midnight. Select an entry to open Android's app settings for management. Package names are used if labels are unavailable.
+* **Resources** samples memory, overall network rates, internal storage, battery level, battery temperature, battery current and thermal status. Select a 1, 2 or 5 second refresh. Memory refreshes at most once every 5 seconds. Storage refreshes once per minute. Network download (solid) and upload (dashed) share a single scale. Graphs retain up to 60 seconds in memory. Changing the sampling mode restarts the history.
+* **Apps** uses Android's optional Usage Access to rank recent foreground usage with a pie chart. Estimates use Android's aggregate buckets and may cross midnight. Select an entry to open Android's app settings for management. Labels are resolved for launcher apps. You can search by label or package. If Android hides the label, the package name is shown.
 * **Processes** optionally connects to an already running Shizuku service. Grant access explicitly. The read-only service returns available CPU counters, thermal zones and process statistics. Sort by CPU or RSS, search by name or PID, pause sampling or tap a process for details. 100% equals one core. RSS includes shared pages. PID and start time identify each process. A disconnected service leaves the standard pages available.
-* **Files** uses the Android folder picker. It compares logical file sizes grouped by immediate child, with a 50,000-entry cap. A missing size or a truncated scan is flagged. The app does not ask for all-files access.
-* **Themes** groups the dark and light palettes. Tap the ZENTOP wordmark five times to open the credits. The Steam link opens in an external handler only when tapped.
+* **Files** shows used, available and reserved space, with a shortcut to Android storage settings. The folder map uses the Android folder picker. It compares logical file sizes grouped by immediate child, with a 50,000-entry cap. A missing size or a truncated scan is flagged. The app does not ask for all-files access.
+* **Themes** groups the dark and light palettes. Upgraded adds gradient highlights, curved lines and shaded graphs. Performance keeps flat surfaces and straight lines. Tap the ZENTOP wordmark five times to open the credits. The Steam link opens in an external handler only when tapped.
 
 Usage access and Shizuku are optional. No Internet permission, analytics, persistent measurement logs or automatic startup. The launcher shows the last palette and refresh preferences. Sampling stops when the app leaves the screen. Missing readings show a dash or are omitted. Sensor availability varies by device and vendor.
 

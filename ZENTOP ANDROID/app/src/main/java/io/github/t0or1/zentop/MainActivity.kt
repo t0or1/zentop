@@ -64,7 +64,7 @@ fun Dashboard(app: Zentop, activity: MainActivity) {
     }
     CompositionLocalProvider(LocalColors provides p, LocalUpgraded provides motion) {
         Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth().background(if (motion) Brush.horizontalGradient(listOf(p.panel, p.bg))
+            Row(Modifier.fillMaxWidth().background(if (motion) Brush.horizontalGradient(listOf(lerp(p.bg, p.accent, .19f), p.panel, lerp(p.bg, p.hot, .12f)))
                     else SolidColor(p.panel)).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.heightIn(min = 54.dp).clickable {
@@ -76,16 +76,7 @@ fun Dashboard(app: Zentop, activity: MainActivity) {
                 Spacer(Modifier.weight(1f))
                 Header(app)
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                for (tab in tabs) {
-                    val selected = tab == page
-                    Box(Modifier.width(IntrinsicSize.Max).clickable { selection = tab }.heightIn(min = 48.dp)) {
-                        Label(tab, Modifier.align(Alignment.Center).padding(horizontal = 14.dp),
-                            if (selected) p.ink else p.muted, 12, true, spacing = .6f)
-                        if (selected) Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(p.accent))
-                    }
-                }
-            }
+            TabStrip(tabs, page) { selection = it }
             Rule()
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
                 when (page) {
@@ -125,7 +116,9 @@ private fun Themes(index: Int, motion: Boolean, select: (Int, Boolean) -> Unit) 
         }
         palettes.forEachIndexed { i, palette ->
             if (i == 0 || palette.light) Section(if (palette.light) "LIGHT" else "DARK")
-            Row(Modifier.fillMaxWidth().clickable { select(i, motion) }.padding(vertical = 18.dp),
+            val selected = if (index == i && motion) Modifier.panelSurface(p.accent) else Modifier
+            Row(Modifier.fillMaxWidth().then(selected).clickable { select(i, motion) }
+                .padding(horizontal = 6.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Canvas(Modifier.size(16.dp)) {
                     drawCircle(p.accent, style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
@@ -171,9 +164,9 @@ private fun Resources(app: Zentop) {
             Timeline(frame.history, p.hot, 100f) { it.cpu }
         }
         Section("NETWORK", "ALL INTERFACES")
-        PairRow("Download", bytes(r.rx) + "/s", p.hot)
-        PairRow("Upload", bytes(r.tx) + "/s", p.accent)
-        Timeline(frame.history, p.hot) { it.rx?.toFloat() }
+        PairRow("↓ Download", r.rx?.let { bytes(it) + "/s" } ?: "—", p.hot)
+        PairRow("↑ Upload", r.tx?.let { bytes(it) + "/s" } ?: "—", p.accent)
+        NetworkChart(frame.history)
         Section("POWER", "BATTERY")
         PairRow("Charge", r.battery?.let { "$it%" } ?: "—", p.hot)
         PairRow("Battery temperature", degrees(r.temp))

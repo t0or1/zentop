@@ -49,8 +49,7 @@ private class Sampler(private val app: Application) {
     private var tx = -1L
     private var ticks: CpuTicks? = null
     private var diskAt = -60000L
-    private var disk = 0L
-    private var free = 0L
+    private var disk: Storage? = null
     private var memoryAt = -5000L
 
     fun collect(raw: String?, list: Boolean): Frame {
@@ -62,8 +61,7 @@ private class Sampler(private val app: Application) {
         }
         if (at - diskAt >= 60000) {
             val stat = StatFs(app.filesDir.path)
-            disk = stat.totalBytes
-            free = stat.availableBytes
+            disk = storage(stat.totalBytes, stat.freeBytes, stat.availableBytes)
             diskAt = at
         }
         val bat = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -97,7 +95,7 @@ private class Sampler(private val app: Application) {
         }
         val down = TrafficStats.getTotalRxBytes()
         val up = TrafficStats.getTotalTxBytes()
-        val row = Reading(at, info.totalMem, info.availMem, disk, free,
+        val row = Reading(at, info.totalMem, info.availMem, disk,
             if (scale > 0 && level >= 0) 100 * level / scale else null,
             bat?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
                 ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)?.div(10f),

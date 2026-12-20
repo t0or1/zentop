@@ -5,6 +5,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,6 +44,49 @@ val LocalUpgraded = staticCompositionLocalOf { false }
 private val inter = FontFamily(Font(R.font.inter), Font(R.font.inter_bold, FontWeight.Bold))
 
 @Composable
+fun Modifier.panelSurface(tint: Color): Modifier {
+    val p = LocalColors.current
+    if (!LocalUpgraded.current) return background(p.panel)
+    val shape = RoundedCornerShape(10.dp)
+    return background(Brush.linearGradient(listOf(lerp(p.bg, tint, .15f), p.panel)), shape)
+        .border(1.dp, tint.copy(alpha = .24f), shape)
+}
+
+@Composable
+fun TabStrip(tabs: List<String>, page: String, select: (String) -> Unit) {
+    val p = LocalColors.current
+    val upgraded = LocalUpgraded.current
+    val measure = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val minWidth = remember(measure, density, tabs) {
+        val style = TextStyle(fontFamily = inter, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        with(density) { tabs.maxOf { measure.measure(it, style).size.width }.toDp() + 4.dp }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val slot = maxWidth / tabs.size
+        val width = maxOf(slot, minWidth, 48.dp)
+        val fontSize = if (slot >= minWidth * 1.15f) 12 else 11
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()) {
+            for (tab in tabs) {
+                val selected = tab == page
+                val highlight = if (selected && upgraded) Modifier.background(
+                    Brush.verticalGradient(listOf(Color.Transparent, p.accent.copy(alpha = .17f)))
+                ) else Modifier
+                Box(Modifier.width(width).heightIn(min = 48.dp).then(highlight)
+                    .selectable(selected, role = Role.Tab) { select(tab) }, contentAlignment = Alignment.Center) {
+                    Label(tab, color = if (selected) p.ink else p.muted, size = fontSize, bold = true)
+                    if (selected) {
+                        val line = if (upgraded) Modifier.background(Brush.horizontalGradient(listOf(p.accent, p.hot)))
+                            else Modifier.background(p.accent)
+                        Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).then(line))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun Label(value: String, modifier: Modifier = Modifier, color: Color = LocalColors.current.ink,
           size: Int = 14, bold: Boolean = false, lines: Int = 1, spacing: Float = 0f) {
     Text(value, modifier, color, style = TextStyle(fontFamily = inter, fontFeatureSettings = "tnum",
@@ -64,8 +113,13 @@ fun Rule() = Spacer(Modifier.fillMaxWidth().height(1.dp).background(LocalColors.
 @Composable
 fun Choice(label: String, selected: Boolean = false, action: () -> Unit) {
     val p = LocalColors.current
+    val motion = LocalUpgraded.current
+    val shape = RoundedCornerShape(if (motion) 8.dp else 4.dp)
+    val fill = if (motion && selected) Modifier.background(
+        Brush.horizontalGradient(listOf(p.accent, lerp(p.accent, p.hot, .55f))), shape
+    ) else Modifier.background(if (selected) p.accent else p.panel, shape)
     Box(Modifier.heightIn(min = 48.dp).clickable(onClick = action).padding(end = 6.dp, top = 5.dp, bottom = 5.dp)
-        .background(if (selected) p.accent else p.panel, RoundedCornerShape(4.dp))
+        .then(fill)
         .padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
         Label(label, color = if (selected) p.bg else p.ink, size = 12, bold = true)
     }
@@ -90,46 +144,89 @@ fun Meter(label: String, value: String, fraction: Float?, tint: Color) {
     val p = LocalColors.current
     val target = (fraction ?: 0f).coerceIn(0f, 1f)
     val pos = if (LocalUpgraded.current) animateFloatAsState(target, tween(350), label = label).value else target
-    Column(Modifier.fillMaxWidth().background(p.panel).padding(14.dp)) {
+    Column(Modifier.fillMaxWidth().panelSurface(tint).padding(14.dp)) {
         Label(label, color = p.muted, size = 11, bold = true, spacing = 1f)
         Label(value, Modifier.padding(vertical = 7.dp), tint, 20, true)
         Box(Modifier.fillMaxWidth().height(4.dp).background(p.rule)) {
-            Box(Modifier.fillMaxWidth(pos).fillMaxHeight().background(tint))
+            val fill = if (LocalUpgraded.current) Modifier.background(
+                Brush.horizontalGradient(listOf(p.accent, p.hot))
+            ) else Modifier.background(tint)
+            Box(Modifier.fillMaxWidth(pos).fillMaxHeight().then(fill))
         }
     }
 }
 
+internal class Series(val color: Color, val value: (Reading) -> Float?)
+
+internal fun chartMax(rows: List<Reading>, series: List<Series>) =
+    rows.maxOfOrNull { row -> series.maxOf { it.value(row) ?: 0f } }?.coerceAtLeast(1f) ?: 1f
+
 @Composable
-fun Timeline(rows: List<Reading>, color: Color, fixed: Float? = null,
-             value: (Reading) -> Float?) {
+fun Timeline(rows: List<Reading>, color: Color, fixed: Float, value: (Reading) -> Float?) =
+    Chart(rows, listOf(Series(color, value)), fixed)
+
+@Composable
+internal fun NetworkChart(rows: List<Reading>) {
+    val p = LocalColors.current
+    val lines = remember(p) {
+        listOf(Series(p.hot) { it.rx?.toFloat() }, Series(p.accent) { it.tx?.toFloat() })
+    }
+    Chart(rows, lines, chartMax(rows, lines))
+}
+
+@Composable
+private fun Chart(rows: List<Reading>, lines: List<Series>, maximum: Float) {
     val p = LocalColors.current
     val upgraded = LocalUpgraded.current
-    val maximum = fixed ?: (rows.mapNotNull(value).maxOrNull() ?: 1f).coerceAtLeast(1f)
-    Canvas(Modifier.fillMaxWidth().height(85.dp).background(p.panel)) {
-        for (i in 1..3) {
-            val y = size.height * i / 4
-            drawLine(p.rule, Offset(0f, y), Offset(size.width, y))
+    Spacer(Modifier.fillMaxWidth().height(90.dp).background(p.panel).drawWithCache {
+        val end = rows.lastOrNull()?.at ?: 0L
+        val inset = 3.dp.toPx()
+        val paths = lines.map { line ->
+            val path = Path()
+            val area = if (upgraded) Path() else null
+            var previous: Offset? = null
+            fun endSegment() {
+                previous?.let { area?.lineTo(it.x, size.height); area?.close() }
+                previous = null
+            }
+            for (row in rows) {
+                val v = line.value(row)
+                if (v == null) { endSegment(); continue }
+                val x = (size.width - inset) * (1 - (end - row.at) / 60000f)
+                val y = inset + (size.height - 2 * inset) * (1 - (v / maximum).coerceIn(0f, 1f))
+                val prev = previous
+                if (prev == null) {
+                    path.moveTo(x, y)
+                    area?.moveTo(x, size.height)
+                    area?.lineTo(x, y)
+                } else if (upgraded) {
+                    val mid = (prev.x + x) / 2
+                    path.cubicTo(mid, prev.y, mid, y, x, y)
+                    area?.cubicTo(mid, prev.y, mid, y, x, y)
+                } else path.lineTo(x, y)
+                previous = Offset(x, y)
+            }
+            val dot = previous
+            endSegment()
+            Triple(path, area, dot)
         }
-        val end = rows.lastOrNull()?.at ?: return@Canvas
-        val path = Path()
-        var last: Offset? = null
-        for (row in rows) {
-            val v = value(row)
-            if (v == null) { last = null; continue }
-            val x = size.width * (1 - (end - row.at) / 60000f)
-            val y = size.height * (1 - (v / maximum).coerceIn(0f, 1f))
-            val prev = last
-            if (prev == null) path.moveTo(x, y)
-            else if (upgraded) {
-                val mid = (prev.x + x) / 2
-                path.cubicTo(mid, prev.y, mid, y, x, y)
-            } else path.lineTo(x, y)
-            last = Offset(x, y)
+        val dash = if (lines.size > 1) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())) else null
+        onDrawBehind {
+            for (i in 1..3) {
+                val y = size.height * i / 4
+                drawLine(p.rule, Offset(0f, y), Offset(size.width, y))
+            }
+            paths.forEachIndexed { i, (path, area, dot) ->
+                val color = lines[i].color
+                if (area != null) {
+                    drawPath(area, Brush.verticalGradient(listOf(color.copy(alpha = .28f), Color.Transparent)))
+                    drawPath(path, color.copy(alpha = .13f), style = Stroke(5.dp.toPx()))
+                }
+                drawPath(path, color, style = Stroke(1.7.dp.toPx(), pathEffect = if (i == 1) dash else null))
+                dot?.let { drawCircle(color, 3.dp.toPx(), it) }
+            }
         }
-        if (upgraded) drawPath(path, color.copy(alpha = .15f), style = Stroke(6.dp.toPx()))
-        drawPath(path, color, style = Stroke(1.6.dp.toPx()))
-        last?.let { drawCircle(color, 3.dp.toPx(), it) }
-    }
+    })
 }
 
 @Composable

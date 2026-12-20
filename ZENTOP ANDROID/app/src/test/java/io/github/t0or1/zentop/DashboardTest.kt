@@ -28,6 +28,38 @@ class DashboardTest {
 
     private fun tab(text: String) = ui.onNodeWithText(text).performScrollTo().performClick()
 
+    @Test fun tabsFillTheRowEvenly() {
+        val names = listOf("RESOURCES", "APPS", "PROCESSES", "FILES", "THEMES")
+        val tabs = names.map { ui.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        val width = ui.onRoot().fetchSemanticsNode().boundsInRoot.width / names.size
+        tabs.forEachIndexed { i, tab ->
+            Assert.assertEquals(width, tab.width, 1f)
+            Assert.assertEquals(i * width, tab.left, 1f)
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
+    fun narrowStripKeepsBothEndsReachable() {
+        tab("THEMES")
+        ui.onNodeWithText("RENDERING").assertIsDisplayed()
+        tab("RESOURCES")
+        ui.onNodeWithText("MEMORY").assertIsDisplayed()
+    }
+
+    @Test fun resolvesApplicationLabelAndKeepsUnknownPackages() {
+        val context = ui.activity
+        val other = android.content.pm.PackageInfo().apply {
+            packageName = "com.example.notes"
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.example.notes"
+                nonLocalizedLabel = "Pocket Notes"
+            }
+        }
+        org.robolectric.Shadows.shadowOf(context.packageManager).installPackage(other)
+        Assert.assertEquals("Pocket Notes", context.packageManager.usageLabel(other.packageName))
+        Assert.assertEquals("unavailable.test", context.packageManager.usageLabel("unavailable.test"))
+    }
+
     @Test fun navigationWithoutPermissions() {
         val app = ui.activity.application
         org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.AppOpsManager::class.java)).setMode(
@@ -40,7 +72,8 @@ class DashboardTest {
         ui.onNodeWithText("Connect Shizuku").performClick()
         ui.onNodeWithText("Start Shizuku first").assertExists()
         tab("FILES")
-        ui.onNodeWithText("Choose folder").assertIsDisplayed()
+        ui.onNodeWithText("Manage storage").assertIsDisplayed()
+        ui.onNodeWithText("Choose folder").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("HUD").assertDoesNotExist()
         tab("THEMES")
         ui.onNodeWithText("RENDERING").assertIsDisplayed()

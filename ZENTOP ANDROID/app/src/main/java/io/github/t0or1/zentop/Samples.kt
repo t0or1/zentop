@@ -5,8 +5,17 @@ import kotlin.math.roundToLong
 data class CpuTicks(val total: Long, val busy: Long)
 data class Task(val pid: Int, val start: Long, val name: String, val state: String,
                 val rss: Long, val ticks: Long, val cpu: Float? = null)
+data class Storage(val total: Long, val used: Long, val available: Long) {
+    val reserved get() = total - used - available
+}
+
+fun storage(total: Long, free: Long, available: Long): Storage? {
+    if (total <= 0 || free !in 0..total || available !in 0..free) return null
+    return Storage(total, total - free, available)
+}
+
 data class Reading(val at: Long = 0, val ram: Long = 0, val available: Long = 0,
-    val disk: Long = 0, val free: Long = 0, val battery: Int? = null, val temp: Float? = null,
+    val storage: Storage? = null, val battery: Int? = null, val temp: Float? = null,
     val current: Int? = null, val thermal: Int? = null, val rx: Long? = null, val tx: Long? = null,
     val cpu: Float? = null, val sensors: Map<String, Float> = emptyMap())
 data class Frame(val now: Reading = Reading(), val history: List<Reading> = emptyList(),
