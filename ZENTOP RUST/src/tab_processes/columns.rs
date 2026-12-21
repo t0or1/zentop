@@ -64,7 +64,8 @@ impl Inner {
             let column = &self.columns[i];
             self.view.move_column_after(column, previous);
             previous = Some(column);
-            let default_visible = !matches!(kind, Col::Pid | Col::Vram | Col::GpuRam);
+            let default_visible = !matches!(kind, Col::Pid | Col::Vram | Col::GpuRam)
+                && !(cfg!(windows) && matches!(kind, Col::Core));
             let show = kind == Col::Process
                 || visible.map_or(default_visible, |ids| ids.iter().any(|v| v == id));
             column.set_visible(show);

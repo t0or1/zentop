@@ -16,32 +16,7 @@ use std::time::{Duration, Instant};
 
 const IO_EVERY_N_TICKS: u64 = 3;
 
-#[derive(Clone, Debug)]
-pub struct ProcessRow {
-    pub pid: i32,
-    /// Kernel start time in ticks since boot, before rounding for display.
-    pub start_ticks: i64,
-    pub ppid: i32,
-    pub name: Arc<str>,
-    pub name_key: Arc<str>,
-    pub user: Arc<str>,
-    /// Percentage of one logical CPU.
-    pub cpu: f64,
-    pub cpuid: i32,
-    pub mem: u64,
-    pub gpu_memory: ProcessGpuMemory,
-    pub read_total: i64,
-    pub write_total: i64,
-    pub read_rate: f64,
-    pub write_rate: f64,
-    pub priority: i32,
-    pub status: &'static str,
-    pub create_time: i64,
-    pub started: Arc<str>,
-    pub cputime: f64,
-    pub pinned: bool,
-    pub highlight_color: Option<String>,
-}
+pub use crate::model::ProcessRow;
 
 struct StatSample {
     ppid: i32,

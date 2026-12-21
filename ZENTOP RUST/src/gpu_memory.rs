@@ -8,38 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ProcessGpuMemory {
-    pub vram: Option<u64>,
-    pub shared: Option<u64>,
-}
+pub use crate::model::{Activity, GpuDeviceMemory, GpuMemoryUsage, ProcessGpuMemory};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GpuMemoryUsage {
-    pub used: u64,
-    pub total: u64,
-    pub free: u64,
-    pub reserved: Option<u64>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Activity {
-    Busy(u8),
-    Engines(Vec<(String, u8)>),
-    Suspended,
-    Unavailable,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GpuDeviceMemory {
-    pub activity: Activity,
-    pub id: String,
-    pub name: String,
-    pub driver: String,
-    pub vram: Option<GpuMemoryUsage>,
-    pub shared: Option<GpuMemoryUsage>,
-    pub observed: ProcessGpuMemory,
-}
 pub(crate) struct GpuMemorySampler {
     proc_root: PathBuf,
     devices: GpuDevices,

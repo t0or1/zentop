@@ -1,5 +1,8 @@
+#[cfg(unix)]
 use std::process::Command;
-use zentop::native::{get_affinity, get_exe_path, set_affinity};
+#[cfg(unix)]
+use zentop::native::set_affinity;
+use zentop::native::{get_affinity, get_exe_path};
 
 #[test]
 fn resolves_executable_and_handles_missing_pid() {
@@ -11,6 +14,7 @@ fn resolves_executable_and_handles_missing_pid() {
     assert!(get_affinity(-1, 1024).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn changes_only_the_child_affinity_and_rejects_invalid_mask() {
     let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();

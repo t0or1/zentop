@@ -6,6 +6,12 @@ use crate::{
 };
 use gtk::{gdk, gio, glib, prelude::*};
 use inspector::Inspector;
+#[cfg(windows)]
+#[path = "windows/actions.rs"]
+mod actions;
+#[cfg(windows)]
+use actions::{Pid, Signal};
+#[cfg(unix)]
 use rustix::{
     fd::OwnedFd,
     io::Errno,
@@ -16,7 +22,9 @@ use rustix::{
     thread::CpuSet,
 };
 use std::cell::RefCell;
-use std::{ffi::OsStr, fs, path::Path, rc::Rc};
+#[cfg(unix)]
+use std::{ffi::OsStr, fs};
+use std::{path::Path, rc::Rc};
 
 #[derive(Clone, Copy)]
 struct Target {
@@ -150,6 +158,7 @@ impl ProcessActions {
         false
     }
 
+    #[cfg(unix)]
     fn signal_fd(&self, target: Target) -> Option<OwnedFd> {
         // Open before checking /proc so an exit and reuse between the
         // identity check and the signal cannot redirect the signal.
@@ -168,12 +177,14 @@ impl ProcessActions {
         }
     }
 
+    #[cfg(unix)]
     fn signal(&self, target: Target, signal: Signal) {
         if let Some(fd) = self.signal_fd(target) {
             self.send_signal(&fd, signal);
         }
     }
 
+    #[cfg(unix)]
     fn send_signal(&self, fd: &OwnedFd, signal: Signal) {
         match pidfd_send_signal(fd, signal) {
             Ok(()) => (self.changed)(),
@@ -181,6 +192,7 @@ impl ProcessActions {
         }
     }
 
+    #[cfg(unix)]
     fn signal_error(&self, error: Errno) {
         match error {
             Errno::SRCH => self.ctx.show_error("The process does not exist."),
@@ -192,6 +204,7 @@ impl ProcessActions {
     }
 
     fn confirm_kill(&self, target: Target) {
+        #[cfg(unix)]
         let Some(fd) = self.signal_fd(target) else {
             return;
         };
@@ -202,16 +215,23 @@ impl ProcessActions {
             gtk::DialogFlags::MODAL,
             gtk::MessageType::Warning,
             gtk::ButtonsType::YesNo,
+            #[cfg(unix)]
             &format!("Kill process PID {pid} with SIGKILL?"),
+            #[cfg(windows)]
+            &format!("Force termination of PID {pid}? Unsaved changes will be lost."),
         );
         let response = dialog.run();
         // SAFETY: the dialog is no longer used after destruction.
         unsafe { dialog.destroy() };
         if response == gtk::ResponseType::Yes {
+            #[cfg(unix)]
             self.send_signal(&fd, Signal::KILL);
+            #[cfg(windows)]
+            self.signal(target, Signal::KILL);
         }
     }
 
+    #[cfg(unix)]
     fn priority_item(&self, target: Target) -> gtk::MenuItem {
         let current = getpriority_process(Some(target.pid)).unwrap_or(-1);
         let item = gtk::MenuItem::with_label("Change Priority");
@@ -251,6 +271,7 @@ impl ProcessActions {
         item
     }
 
+    #[cfg(unix)]
     fn set_priority(&self, target: Target, value: i32) {
         // Linux accepts a numeric PID for priority and affinity. Recheck
         // immediately before the call, including after modal dialogs.
@@ -266,6 +287,7 @@ impl ProcessActions {
         }
     }
 
+    #[cfg(unix)]
     fn custom_priority(&self, target: Target, current: i32) {
         let parent = self.ctx.window();
         let dialog = gtk::Dialog::with_buttons(
@@ -294,13 +316,23 @@ impl ProcessActions {
         unsafe { dialog.destroy() };
     }
 
+    fn apply_affinity(&self, target: Target, cores: &[usize]) -> bool {
+        #[cfg(unix)]
+        {
+            native::set_affinity(target.pid.as_raw_pid(), cores)
+        }
+        #[cfg(windows)]
+        {
+            native::set_verified_affinity(target.pid.as_raw_pid(), target.start_ticks, cores)
+        }
+    }
     fn affinity_dialog(&self, target: Target) {
         if !self.check_target(target) {
             return;
         }
         let pid = target.pid;
         let raw = pid.as_raw_pid();
-        let allowed = native::get_affinity(raw, CpuSet::MAX_CPU);
+        let allowed = native::get_affinity(raw, cpu_limit());
         let cores = native::online_cpu_ids(&allowed);
         let parent = self.ctx.window();
         let dialog = gtk::Dialog::with_buttons(
@@ -352,7 +384,7 @@ impl ProcessActions {
                 .collect();
             if chosen.is_empty() {
                 self.ctx.show_error("Leave at least one core selected.");
-            } else if self.check_target(target) && !native::set_affinity(raw, &chosen) {
+            } else if self.check_target(target) && !self.apply_affinity(target, &chosen) {
                 self.ctx.show_error("Permission denied.");
             }
         }
@@ -372,6 +404,16 @@ impl ProcessActions {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        #[cfg(windows)]
+        if gio::AppInfo::launch_default_for_uri(
+            &gio::File::for_path(directory).uri(),
+            None::<&gio::AppLaunchContext>,
+        )
+        .is_err()
+        {
+            self.ctx.show_error("Unable to open this folder.");
+        }
+        #[cfg(unix)]
         if gio::Subprocess::newv(
             &[OsStr::new("xdg-open"), directory.as_os_str()],
             gio::SubprocessFlags::NONE,
@@ -425,26 +467,32 @@ impl ProcessActions {
             return;
         }
         let pid = row.pid;
-        let proc_dir = format!("/proc/{pid}");
-        let mut command = fs::read(format!("{proc_dir}/cmdline")).unwrap_or_default();
-        for byte in &mut command {
-            if *byte == 0 {
-                *byte = b' ';
+        #[cfg(windows)]
+        let (command, cwd, open_files) = actions::details(target);
+        #[cfg(unix)]
+        let (command, cwd, open_files) = {
+            let proc_dir = format!("/proc/{pid}");
+            let mut command = fs::read(format!("{proc_dir}/cmdline")).unwrap_or_default();
+            for byte in &mut command {
+                if *byte == 0 {
+                    *byte = b' ';
+                }
             }
-        }
-        let command = String::from_utf8_lossy(&command);
-        let command = command.trim();
-        let cores = native::get_affinity(pid, CpuSet::MAX_CPU)
+            let command = String::from_utf8_lossy(&command);
+            let command = command.trim();
+            let cwd = fs::read_link(format!("{proc_dir}/cwd")).ok();
+            let open_files = fs::read_dir(format!("{proc_dir}/fd")).map_or_else(
+                |_| "N/A".into(),
+                |entries| entries.filter_map(Result::ok).count().to_string(),
+            );
+            (command.to_owned(), cwd, open_files)
+        };
+        let cores = native::get_affinity(pid, cpu_limit())
             .iter()
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(",");
         let executable = native::get_exe_path(pid);
-        let cwd = fs::read_link(format!("{proc_dir}/cwd")).ok();
-        let open_files = fs::read_dir(format!("{proc_dir}/fd")).map_or_else(
-            |_| "N/A".into(),
-            |entries| entries.filter_map(Result::ok).count().to_string(),
-        );
         if !self.check_target(target) {
             return;
         }
@@ -460,7 +508,7 @@ impl ProcessActions {
                 if command.is_empty() {
                     "-".into()
                 } else {
-                    command.into()
+                    command
                 },
             ),
             ("Started", row.started.to_string()),
@@ -470,7 +518,14 @@ impl ProcessActions {
                 "CPU Affinity",
                 if cores.is_empty() { "-".into() } else { cores },
             ),
-            ("Open files", open_files),
+            (
+                if cfg!(windows) {
+                    "Handles"
+                } else {
+                    "Open files"
+                },
+                open_files,
+            ),
         ];
         let parent = self.ctx.window();
         let dialog = gtk::Dialog::with_buttons(
@@ -514,4 +569,15 @@ impl ProcessActions {
 
 fn path_text(path: Option<&Path>) -> String {
     path.map_or_else(|| "-".into(), |path| path.to_string_lossy().into_owned())
+}
+
+fn cpu_limit() -> usize {
+    #[cfg(unix)]
+    {
+        CpuSet::MAX_CPU
+    }
+    #[cfg(windows)]
+    {
+        usize::BITS as usize
+    }
 }

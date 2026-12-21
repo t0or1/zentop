@@ -7,7 +7,14 @@ use crate::{
     theme::THEMES,
     util::{fmt, ui},
 };
-use gtk::{gdk, glib, prelude::*};
+use gtk::prelude::*;
+#[cfg(unix)]
+use gtk::{gdk, glib};
+#[cfg(windows)]
+#[path = "../windows/overlay.rs"]
+mod overlay;
+#[cfg(windows)]
+pub(super) use overlay::Overlay;
 use std::{
     fs,
     io::{self, Write},
@@ -46,11 +53,13 @@ const METRICS: &[(&str, &str)] = &[
     ("procmem_shared", "Shared process memory"),
     ("io_read", "Game reads"),
     ("io_write", "Game writes"),
+    #[cfg(unix)]
     ("throttling_status", "Throttling"),
     ("battery", "Battery"),
     ("time", "Clock"),
     ("resolution", "Resolution"),
     ("engine_version", "Graphics API"),
+    #[cfg(unix)]
     ("wine", "Wine / Proton"),
     ("fps_metrics=avg,0.01,0.001", "Average & lows *"),
     ("gpu_fan", "GPU fan *"),
@@ -64,11 +73,20 @@ const METRICS: &[(&str, &str)] = &[
 ];
 
 const PRESETS: [(&str, &str); 3] = [
+    #[cfg(unix)]
     ("Minimal", "fps frametime"),
+    #[cfg(windows)]
+    ("Minimal", "fps cpu_stats gpu_stats ram"),
     (
         "Gaming",
         "fps frametime frame_timing gpu_stats gpu_temp vram cpu_stats cpu_temp ram",
     ),
+    #[cfg(windows)]
+    (
+        "Diagnostic",
+        "fps frametime frame_timing gpu_stats gpu_temp gpu_core_clock gpu_mem_clock gpu_power vram cpu_stats cpu_temp cpu_mhz cpu_power ram procmem io_read io_write resolution engine_version",
+    ),
+    #[cfg(unix)]
     (
         "Diagnostic",
         "fps frametime frame_timing gpu_stats gpu_temp gpu_core_clock gpu_mem_clock gpu_power vram cpu_stats cpu_temp cpu_mhz cpu_power ram procmem io_read io_write throttling_status resolution engine_version wine",
@@ -90,11 +108,12 @@ fn profile_path(base: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(base.join(format!("{name}.conf")))
 }
 
+#[cfg(any(unix, test))]
 fn launch(path: &Path, dlsym: bool) -> String {
     let flag = if dlsym { " --dlsym" } else { "" };
     format!(
         "MANGOHUD_CONFIGFILE={} mangohud{flag} %command%",
-        glib::shell_quote(path).to_string_lossy()
+        gtk::glib::shell_quote(path).to_string_lossy()
     )
 }
 
@@ -301,6 +320,7 @@ impl Editor {
         let horizontal = gtk::CheckButton::with_label("Horizontal layout");
         let dlsym = gtk::CheckButton::with_label("OpenGL compatibility (--dlsym)");
         grid.attach(&horizontal, 0, 8, 2, 1);
+        #[cfg(unix)]
         grid.attach(&dlsym, 0, 9, 2, 1);
         let preview = gtk::Label::new(None);
         preview.set_xalign(0.0);
@@ -311,8 +331,10 @@ impl Editor {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             let check = gtk::CheckButton::with_label(label);
             check.set_tooltip_text(Some(match key {
+                #[cfg(unix)]
                 "gpu_mem_clock" | "gpu_mem_temp" => "Also enables the VRAM line in MangoHud",
                 "procmem_shared" => "Shared pages of the game process in system RAM",
+                #[cfg(unix)]
                 "gpu_voltage" => "Requires AMD hardware and a compatible MangoHud version",
                 "network" => "Interface traffic includes other applications",
                 _ => key,
@@ -422,7 +444,12 @@ impl WindowState {
             &[
                 ("Close", gtk::ResponseType::Close),
                 ("Load", gtk::ResponseType::Other(1)),
+                #[cfg(unix)]
                 ("Save & copy Steam options", gtk::ResponseType::Apply),
+                #[cfg(windows)]
+                ("Stop HUD", gtk::ResponseType::Other(2)),
+                #[cfg(windows)]
+                ("Save & show HUD", gtk::ResponseType::Apply),
             ],
         );
         dialog.set_default_size(754, 614);
@@ -456,6 +483,10 @@ impl WindowState {
         ));
         bar.pack_start(&name, true, true, 0);
         content.pack_start(&bar, false, false, 0);
+        #[cfg(windows)]
+        let note =
+            "Windowed or borderless games  ·  Keep ZENTOP running  ·  Frame statistics need RTSS.";
+        #[cfg(unix)]
         let note = if glib::find_program_in_path("mangohud").is_some() {
             "MangoHud detected  ·  Paste the copied line into the game’s Steam launch options."
         } else {
@@ -478,6 +509,9 @@ impl WindowState {
             bar.pack_start(&button, false, false, 0);
         }
         let info = ui::label(
+            #[cfg(windows)]
+            "* Hardware readings depend on available drivers and LibreHardwareMonitor. Game metrics follow the foreground window.",
+            #[cfg(unix)]
             "* Requires newer MangoHud features. Sensor support and order depend on the driver and renderer.",
             "theme-desc",
             0.0,
@@ -487,11 +521,19 @@ impl WindowState {
         content.pack_start(&info, false, false, 0);
         let output = gtk::Entry::new();
         output.set_editable(false);
+        #[cfg(unix)]
         output.set_placeholder_text(Some("Save a named profile to get its Steam launch options"));
+        #[cfg(windows)]
+        output.set_placeholder_text(Some("Choose a profile and click Save & show HUD"));
         content.pack_start(&output, false, false, 0);
         dialog.show_all();
         loop {
             let action = dialog.run();
+            #[cfg(windows)]
+            if action == gtk::ResponseType::Other(2) {
+                self.overlay.take();
+                break;
+            }
             let id = name.active_text().unwrap_or_default();
             let id = id.trim();
             let result = match action {
@@ -507,14 +549,24 @@ impl WindowState {
                         names.push(id.to_string());
                         name.append_text(id);
                     }
-                    let line = launch(&path, profile.dlsym);
-                    output.set_text(&line);
-                    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
-                    clipboard.set_text(&line);
-                    clipboard.store();
-                    info.set_label(
-                        "Saved and copied. Remove the launch options to turn off the overlay.",
-                    );
+                    #[cfg(windows)]
+                    {
+                        self.overlay.take();
+                        self.overlay.replace(Some(Overlay::start(profile)?));
+                        output.set_text("Running · Stop HUD to close the overlay");
+                        info.set_label("Saved. Switch to your game.");
+                    }
+                    #[cfg(unix)]
+                    {
+                        let line = launch(&path, profile.dlsym);
+                        output.set_text(&line);
+                        let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+                        clipboard.set_text(&line);
+                        clipboard.store();
+                        info.set_label(
+                            "Saved and copied. Remove the launch options to turn off the overlay.",
+                        );
+                    }
                     Ok(())
                 }),
                 _ => break,
@@ -566,7 +618,10 @@ mod tests {
         }
         let min = Profile::template(0, 0).encode();
         assert!(min.contains("frame_timing=0\n"));
+        #[cfg(unix)]
         assert!(min.contains("cpu_stats=0\n"));
+        #[cfg(windows)]
+        assert!(min.lines().any(|line| line == "cpu_stats"));
         assert!(!min.contains("gpu_temp"));
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3);
     }
@@ -601,6 +656,7 @@ mod tests {
         assert_eq!(Profile::load(&p.encode()).unwrap().metrics, p.metrics);
     }
 
+    #[cfg(unix)]
     #[test]
     fn saving_a_profile_never_replaces_a_broken_link() {
         let tmp = tempfile::tempdir().unwrap();

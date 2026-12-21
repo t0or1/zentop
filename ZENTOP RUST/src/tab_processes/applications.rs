@@ -5,7 +5,6 @@ use gtk::{gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
-    fs,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -14,6 +13,7 @@ type Id = (i32, i64);
 type Membership = HashMap<Id, Option<String>>;
 const TTL: Duration = Duration::from_secs(12);
 
+#[cfg(any(test, unix))]
 fn scope(text: &str) -> Option<String> {
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
     let (parent, unit) = path.rsplit_once('/')?;
@@ -57,9 +57,23 @@ fn scope(text: &str) -> Option<String> {
     Some(path.into())
 }
 
+#[cfg(windows)]
+fn lookup((pid, ticks): Id) -> Option<String> {
+    let path = crate::native::get_exe_path(pid)?;
+    let exe = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if matches!(
+        exe.as_str(),
+        "svchost.exe" | "conhost.exe" | "dllhost.exe" | "rundll32.exe" | "taskhostw.exe"
+    ) {
+        return None;
+    }
+    (crate::process_scan::start_ticks(pid) == Some(ticks))
+        .then(|| path.to_string_lossy().to_lowercase())
+}
+#[cfg(unix)]
 fn lookup((pid, ticks): Id) -> Option<String> {
     let path = format!("/proc/{pid}/cgroup");
-    let group = scope(&fs::read_to_string(path).ok()?)?;
+    let group = scope(&std::fs::read_to_string(path).ok()?)?;
     (crate::process_scan::start_ticks(pid) == Some(ticks)).then_some(group)
 }
 
@@ -95,7 +109,10 @@ fn entries<'a>(rows: impl Iterator<Item = &'a ProcessRow>, membership: &Membersh
     let mut result = Vec::new();
     for (path, mut members) in groups {
         members.sort_unstable_by_key(|r| r.pid);
-        let unit = path.rsplit('/').next().unwrap_or(path);
+        let unit = std::path::Path::new(path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(path);
         let title = unit
             .trim_start_matches("app-")
             .trim_end_matches(".scope")
@@ -272,9 +289,11 @@ impl Inner {
     pub(super) fn apps_button(self: &Rc<Self>) -> gtk::Button {
         let button = gtk::Button::with_label("APPS");
         button.style_context().add_class("tree-toggle");
-        button.set_tooltip_text(Some(
-            "Applications · Group all processes with a dedicated app scope",
-        ));
+        button.set_tooltip_text(Some(if cfg!(windows) {
+            "Applications · Group by executable path"
+        } else {
+            "Applications · Group all processes with a dedicated app scope"
+        }));
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(tab) = weak.upgrade() {
@@ -294,7 +313,15 @@ impl Inner {
         let body = dialog.content_area();
         body.set_border_width(14);
         body.set_spacing(8);
-        let note = ui::label("Reading application scopes…", "theme-name", 0.);
+        let note = ui::label(
+            if cfg!(windows) {
+                "Reading application groups…"
+            } else {
+                "Reading application scopes…"
+            },
+            "theme-name",
+            0.,
+        );
         body.pack_start(&note, false, false, 0);
         let store = gtk::TreeStore::new(&[
             String::static_type(),

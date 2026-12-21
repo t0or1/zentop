@@ -1,9 +1,10 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
+#[path = "windows/runtime.rs"]
+mod runtime;
 use gtk::{gio, glib, prelude::*};
 use std::{cell::RefCell, rc::Rc};
-use zentop::{
-    proc_reader::raise_fd_limit, theme::register_app_fonts, version::ZENTOP_VERSION,
-    window::ZentopWindow,
-};
+use zentop::{theme::register_app_fonts, version::ZENTOP_VERSION, window::ZentopWindow};
 
 fn main() -> glib::ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
@@ -15,8 +16,11 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
 
+    #[cfg(windows)]
+    let _loader_cache = runtime::prepare();
     register_app_fonts();
-    raise_fd_limit();
+    #[cfg(unix)]
+    zentop::proc_reader::raise_fd_limit();
     let app = gtk::Application::new(Some("com.zentop.app"), gio::ApplicationFlags::empty());
     let current = Rc::new(RefCell::new(None));
     app.connect_activate(move |app| {

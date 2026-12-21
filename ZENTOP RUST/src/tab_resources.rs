@@ -1,3 +1,4 @@
+#[cfg_attr(windows, path = "windows/pressure.rs")]
 mod pressure;
 use crate::{
     gpu_memory::GpuDeviceMemory,
@@ -180,7 +181,7 @@ impl ResourcesInner {
         }
 
         let ticks = self.ticks.get();
-        if ticks.is_multiple_of(10) && hub.borrow_mut().topology_changed() {
+        if (cfg!(windows) || ticks.is_multiple_of(10)) && hub.borrow_mut().topology_changed() {
             hub.borrow_mut().discover();
             for page in sensors.pages.iter().flatten() {
                 page.rebuild();

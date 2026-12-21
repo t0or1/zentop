@@ -10,43 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 
-#[derive(Clone, Debug)]
-pub struct Partition {
-    pub device: PathBuf,
-    pub mountpoint: PathBuf,
-    pub fstype: String,
-    pub total: u64,
-    pub used: u64,
-    pub free: u64,
-    pub percent: f64,
-    pub mount_id: Option<u64>,
-}
-
-impl Partition {
-    pub(crate) fn same_mount(&self, other: &Self) -> bool {
-        self.mountpoint == other.mountpoint
-            && self.device == other.device
-            && self.fstype == other.fstype
-            && self.mount_id == other.mount_id
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScanEntry {
-    pub name: String,
-    pub size: u64,
-    pub is_dir: bool,
-}
-
-impl ScanEntry {
-    pub fn new(name: impl Into<String>, size: u64, is_dir: bool) -> Self {
-        Self {
-            name: name.into(),
-            size,
-            is_dir,
-        }
-    }
-}
+pub use crate::model::{Partition, ScanEntry};
 
 #[derive(Default)]
 pub struct PartitionReader {

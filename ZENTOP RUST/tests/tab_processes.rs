@@ -60,7 +60,15 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
             .iter()
             .filter(|column| column.is_visible())
             .count(),
-        13
+        if cfg!(windows) { 12 } else { 13 }
+    );
+    assert_eq!(
+        view.columns()
+            .iter()
+            .find(|c| c.title().as_deref() == Some("CORE"))
+            .unwrap()
+            .is_visible(),
+        cfg!(unix)
     );
     assert!(
         !bar.iter()
@@ -461,6 +469,10 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     assert_eq!(pids(&view), [44, 55, 33, 22, 11]);
     column("PID").clicked();
     assert_eq!(pids(&view), [44, 11, 22, 33, 55]);
+    // CPU samples may still be unavailable before the first timer tick.
+    #[cfg(windows)]
+    let n = ctx.sampler.borrow().core_ids().len().max(1);
+    #[cfg(unix)]
     let n = ctx
         .sampler
         .borrow()

@@ -39,7 +39,11 @@ impl Inspector {
             }
             buttons.pack_start(&button, false, false, 0);
         }
-        let read = gtk::Button::with_label("Read PSS");
+        let read = gtk::Button::with_label(if cfg!(windows) {
+            "Estimate PSS"
+        } else {
+            "Read PSS"
+        });
         read.style_context().add_class("tree-toggle");
         read.set_tooltip_text(Some(
             "Read proportional memory once, splitting shared pages between processes",
@@ -151,6 +155,13 @@ impl Inspector {
     }
 }
 
+#[cfg(windows)]
+fn read_pss(target: Target) -> Result<u64, &'static str> {
+    native::working_set(target.pid.as_raw_pid(), target.start_ticks)
+        .map(|r| r.0)
+        .ok_or("Working set unavailable")
+}
+#[cfg(unix)]
 fn read_pss(target: Target) -> Result<u64, &'static str> {
     if !target.matches() {
         return Err("Process unavailable");
@@ -166,6 +177,7 @@ fn read_pss(target: Target) -> Result<u64, &'static str> {
     parse_pss(&text).ok_or("PSS unavailable")
 }
 
+#[cfg(any(unix, test))]
 fn parse_pss(text: &str) -> Option<u64> {
     let mut fields = text
         .lines()

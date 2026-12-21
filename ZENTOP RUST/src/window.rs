@@ -78,6 +78,8 @@ struct WindowState {
     css: RefCell<gtk::CssProvider>,
     screen: gdk::Screen,
     theme_id: RefCell<String>,
+    #[cfg(windows)]
+    overlay: RefCell<Option<hud::Overlay>>,
     compact: compact::Compact,
     hdr_cpu: gtk::Label,
     hdr_mem: gtk::Label,
@@ -156,7 +158,11 @@ impl ZentopWindow {
             header.pack_end(&compact_button, false, false, 0);
             let hud = gtk::Button::with_label("HUD");
             hud.style_context().add_class("zt-icon-btn");
-            hud.set_tooltip_text(Some("Configure an optional MangoHud gaming overlay"));
+            hud.set_tooltip_text(Some(if cfg!(windows) {
+                "Configure the gaming overlay"
+            } else {
+                "Configure an optional MangoHud gaming overlay"
+            }));
             let target = weak.clone();
             hud.connect_clicked(move |_| {
                 if let Some(state) = target.upgrade() {
@@ -200,6 +206,8 @@ impl ZentopWindow {
                 css: RefCell::new(css),
                 screen,
                 theme_id: RefCell::new(id.to_owned()),
+                #[cfg(windows)]
+                overlay: RefCell::default(),
                 compact,
                 hdr_cpu,
                 hdr_mem,
@@ -598,6 +606,8 @@ impl WindowState {
         if let Some(filesystems) = self.filesystems.get() {
             filesystems.cancel_scan();
         }
+        #[cfg(windows)]
+        self.overlay.take();
         self.feed.borrow_mut().shutdown();
         gtk::StyleContext::remove_provider_for_screen(&self.screen, &*self.css.borrow());
     }

@@ -1,6 +1,8 @@
 # zentop
 
-A native Linux system monitor written in Rust with GTK3. It reads `/proc` and `/sys` directly, with no Python and no psutil.
+A native desktop system monitor written in Rust with GTK3. On Linux it reads `/proc` and `/sys` directly.
+
+The [Windows x64 preview](ZENTOP%20RUST/WINDOWS.md) shares the desktop UI and themes. It uses Windows process snapshots, performance counters and DXGI. [Download the Windows alpha](https://github.com/t0or1/zentop/releases/tag/windows-v0.101.0-alpha.1) and extract the entire portable ZIP before opening `zentop.exe`. Windows hardware validation is pending.
 
 The [Android preview](ZENTOP%20ANDROID/README.md) is a separate native app for Android 10+ with an optional Shizuku process reader. [Download the Android alpha](https://github.com/t0or1/zentop/releases/tag/android-v0.1.0-alpha.3).
 

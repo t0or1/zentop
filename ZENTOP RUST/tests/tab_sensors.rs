@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use gtk::{gdk_pixbuf::Pixbuf, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},

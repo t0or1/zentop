@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use rustix::fs::statvfs;
 use rustix::process::{Resource, Rlimit, setrlimit};
 use std::fs::{self, File};

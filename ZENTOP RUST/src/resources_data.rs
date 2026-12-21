@@ -11,15 +11,7 @@ struct CpuTimes {
     total: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct MemSnapshot {
-    pub total: u64,
-    pub used: u64,
-    pub percent: f64,
-    pub swap_total: u64,
-    pub swap_used: u64,
-    pub swap_percent: f64,
-}
+pub use crate::model::MemSnapshot;
 
 struct Interface {
     rx: u64,

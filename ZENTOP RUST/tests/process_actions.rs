@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use gtk::{gdk, glib, prelude::*};
 use rustix::{
     process::{Pid, getpriority_process},

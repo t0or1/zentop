@@ -1,12 +1,20 @@
 use crate::atomic_json;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::env;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
 pub fn config_dir() -> Option<PathBuf> {
-    env::home_dir().map(|home| home.join(".config/system-monitor-pp"))
+    #[cfg(windows)]
+    {
+        Some(gtk::glib::user_config_dir().join("ZENTOP"))
+    }
+    #[cfg(unix)]
+    {
+        env::home_dir().map(|home| home.join(".config/system-monitor-pp"))
+    }
 }
 
 #[derive(Default)]

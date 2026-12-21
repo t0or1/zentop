@@ -72,14 +72,21 @@ pub mod fmt {
                 return a_bucket == b_bucket;
             }
         }
-        let mut a_buffer = [0; 32];
-        let mut b_buffer = [0; 32];
-        match (
-            write_number(&mut a_buffer, a, Some(1)),
-            write_number(&mut b_buffer, b, Some(1)),
-        ) {
-            (Some(a), Some(b)) => a == b,
-            _ => one_decimal(a, "") == one_decimal(b, ""),
+        #[cfg(windows)]
+        {
+            one_decimal(a, "") == one_decimal(b, "")
+        }
+        #[cfg(unix)]
+        {
+            let mut a_buffer = [0; 32];
+            let mut b_buffer = [0; 32];
+            match (
+                write_number(&mut a_buffer, a, Some(1)),
+                write_number(&mut b_buffer, b, Some(1)),
+            ) {
+                (Some(a), Some(b)) => a == b,
+                _ => one_decimal(a, "") == one_decimal(b, ""),
+            }
         }
     }
 
@@ -99,10 +106,23 @@ pub mod fmt {
         format_number(value, Some(digits), suffix)
     }
 
+    #[cfg(unix)]
     pub(crate) fn general(value: f64, suffix: &str) -> String {
         format_number(value, None, suffix)
     }
 
+    #[cfg(windows)]
+    fn format_number(value: f64, digits: Option<u8>, suffix: &str) -> String {
+        if let Some(digits) = digits {
+            format!(
+                "{value:.precision$}{suffix}",
+                precision = usize::from(digits)
+            )
+        } else {
+            format!("{value}{suffix}")
+        }
+    }
+    #[cfg(unix)]
     fn format_number(value: f64, digits: Option<u8>, suffix: &str) -> String {
         let mut buffer = [0; 32];
         let number = if let Some(bytes) = write_number(&mut buffer, value, digits) {
@@ -120,6 +140,7 @@ pub mod fmt {
         text
     }
 
+    #[cfg(unix)]
     fn write_number(buffer: &mut [u8], value: f64, digits: Option<u8>) -> Option<&[u8]> {
         // Vala's printf uses the active numeric locale, including its
         // decimal separator. Keep that formatting in the Rust interface.

@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use gtk::{glib, prelude::*};
 use std::{
     cell::RefCell,

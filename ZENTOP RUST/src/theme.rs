@@ -2,9 +2,12 @@ use gtk::gdk;
 use gtk::prelude::StyleContextExt;
 use std::collections::HashMap;
 use std::env;
+#[cfg(unix)]
 use std::ffi::{CString, c_int, c_uchar, c_void};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::ptr;
 
 pub const COLOR_ROLES: [&str; 19] = [
@@ -187,12 +190,14 @@ pub fn fonts_dir() -> Option<PathBuf> {
     dir.join("Inter-Regular.otf").exists().then_some(dir)
 }
 
+#[cfg(unix)]
 #[link(name = "fontconfig")]
 unsafe extern "C" {
     fn FcConfigAppFontAddDir(config: *mut c_void, dir: *const c_uchar) -> c_int;
 }
 
 /// Register the bundled fonts for this process.
+#[cfg(unix)]
 pub fn register_app_fonts() -> bool {
     let Some(dir) = fonts_dir().and_then(|dir| CString::new(dir.as_os_str().as_bytes()).ok())
     else {
@@ -201,4 +206,23 @@ pub fn register_app_fonts() -> bool {
     // A null configuration uses Fontconfig's current configuration. The path
     // is NUL-terminated and stays alive for the call.
     unsafe { FcConfigAppFontAddDir(ptr::null_mut(), dir.as_ptr().cast()) != 0 }
+}
+
+#[cfg(windows)]
+pub fn register_app_fonts() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Graphics::Gdi::{AddFontResourceExW, FR_PRIVATE};
+    let Some(files) = fonts_dir().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return false;
+    };
+    let mut registered = false;
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().is_some_and(|ext| ext == "otf") {
+            let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+            registered |=
+                unsafe { AddFontResourceExW(name.as_ptr(), FR_PRIVATE, std::ptr::null()) } > 0;
+        }
+    }
+    registered
 }

@@ -694,7 +694,7 @@ impl Inner {
         match self.filter_mode.get() {
             FilterMode::All => true,
             FilterMode::Mine => row.user.as_ref() == self.ctx.current_user.as_str(),
-            FilterMode::Active => matches!(row.status, "running" | "sleeping"),
+            FilterMode::Active => matches!(row.status, "running" | "sleeping" | "waiting"),
         }
     }
 

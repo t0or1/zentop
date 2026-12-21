@@ -1,5 +1,8 @@
 use crate::gpu_memory::GpuMemoryUsage;
+#[cfg(unix)]
 use libloading::os::unix::{Library, RTLD_LAZY, RTLD_LOCAL};
+#[cfg(windows)]
+use libloading::os::windows::Library;
 use std::{
     collections::HashMap,
     ffi::{CStr, OsStr, c_char, c_int, c_uint, c_ulonglong, c_void},
@@ -171,13 +174,35 @@ pub(crate) struct NvmlDevice {
 
 impl Nvml {
     pub(crate) fn open() -> Option<Rc<Self>> {
-        Self::open_from(OsStr::new("libnvidia-ml.so.1"))
+        #[cfg(unix)]
+        {
+            Self::open_from(OsStr::new("libnvidia-ml.so.1"))
+        }
+        #[cfg(windows)]
+        {
+            use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+            let mut path = [0; 32768];
+            let n = unsafe {
+                windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+                    path.as_mut_ptr(),
+                    path.len() as u32,
+                )
+            };
+            if n == 0 || n as usize >= path.len() {
+                return None;
+            }
+            let dir = PathBuf::from(OsString::from_wide(&path[..n as usize]));
+            Self::open_from(dir.join("nvml.dll").as_os_str())
+        }
     }
 
     fn open_from(path: &OsStr) -> Option<Rc<Self>> {
         // SAFETY: NVIDIA's API specifies these symbol signatures. Self keeps
         // the library loaded as long as copied function pointers are live.
         unsafe {
+            #[cfg(windows)]
+            let library = Library::new(path).ok()?;
+            #[cfg(unix)]
             let library = Library::open(Some(path), RTLD_LAZY | RTLD_LOCAL).ok()?;
             let init = *library.get::<Init>(b"nvmlInit_v2").ok()?;
             let shutdown = *library.get::<Init>(b"nvmlShutdown").ok()?;

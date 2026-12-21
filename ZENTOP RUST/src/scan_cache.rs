@@ -8,7 +8,8 @@ use serde_core::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -218,7 +219,7 @@ impl ScanCache {
             } else {
                 raw_scans.push(StoredScan {
                     scan,
-                    mount_bytes: Some(mountpoint.as_os_str().as_bytes()),
+                    mount_bytes: Some(mountpoint.as_os_str().as_encoded_bytes()),
                 });
             }
         }
@@ -234,7 +235,7 @@ impl ScanCache {
                 if let Some(last) = last.to_str() {
                     root.serialize_entry("last", last)?;
                 } else {
-                    root.serialize_entry("last_bytes", last.as_os_str().as_bytes())?;
+                    root.serialize_entry("last_bytes", last.as_os_str().as_encoded_bytes())?;
                 }
             }
             root.end()
@@ -328,7 +329,14 @@ fn decode_raw_path(value: &Value) -> Option<PathBuf> {
         .iter()
         .map(|byte| u8::try_from(byte.as_u64()?).ok())
         .collect::<Option<Vec<_>>>()?;
-    (!bytes.is_empty() && !bytes.contains(&0)).then(|| OsString::from_vec(bytes).into())
+    if bytes.is_empty() || bytes.contains(&0) {
+        return None;
+    }
+    #[cfg(unix)]
+    let name = OsString::from_vec(bytes);
+    #[cfg(windows)]
+    let name = OsString::from(String::from_utf8(bytes).ok()?);
+    Some(name.into())
 }
 
 fn decode_scan(scan: &mut Value) -> Option<CachedScan> {
@@ -392,7 +400,7 @@ impl Serialize for StoredScan<'_> {
             fields.serialize_entry("item_count", &count)?;
         }
         if let Some((device, fstype)) = &scan.filesystem {
-            fields.serialize_entry("device_bytes", device.as_os_str().as_bytes())?;
+            fields.serialize_entry("device_bytes", device.as_os_str().as_encoded_bytes())?;
             fields.serialize_entry("fstype", fstype)?;
         }
         if let Some(bytes) = self.mount_bytes {

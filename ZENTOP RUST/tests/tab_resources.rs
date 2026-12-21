@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use gtk::prelude::*;
 use std::{fs, rc::Rc};
 use zentop::{

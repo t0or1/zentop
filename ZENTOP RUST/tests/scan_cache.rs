@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use zentop::filesystems_data::ScanEntry;
@@ -120,6 +121,7 @@ fn starts_empty_if_the_cache_is_corrupt() {
     assert!(ScanCache::from_path(path).get_scan("/demo").is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn keeps_raw_mountpoint_bytes_and_distinct_utf8_paths() {
     let dir = tempfile::tempdir().unwrap();
