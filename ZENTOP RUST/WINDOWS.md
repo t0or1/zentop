@@ -1,6 +1,12 @@
 # ZENTOP para Windows x64 · versión preliminar
 
-Descomprimí el ZIP completo en una carpeta local. Abrí zentop.exe desde la carpeta ZENTOP. Conservá las DLL y subcarpetas junto al ejecutable. No hace falta instalar Rust, GTK ni ejecutar como administrador. Este paquete no tiene firma digital. Está destinado a Windows 10 y 11 de 64 bits y todavía no se validó en Windows real.
+[Descargas para Windows 10 y 11 x64](https://github.com/t0or1/zentop/releases/latest)
+
+- **ZENTOP-Portable-x64.exe** — Abrilo desde una carpeta con permisos de escritura. Extrae sus dependencias en una carpeta temporal que elimina al cerrar normalmente. Las preferencias quedan junto al EXE en `ZENTOP-data`.
+- **ZENTOP-Setup-x64.msi** — Instalá la aplicación para todos los usuarios en Program Files y abrila desde Inicio. Windows puede solicitar permisos de administrador. Podés desinstalarla desde Configuración → Aplicaciones.
+- **ZIP** — Extraé todo el archivo y ejecutá `ZENTOP\zentop.exe`. Conservá las DLL y subcarpetas junto al ejecutable.
+
+Las tres opciones incluyen GTK y no requieren instalar Rust. Los paquetes de Windows todavía no tienen firma digital y la validación en Windows nativo está pendiente.
 
 Esta compilación experimental se preparó para pruebas con Wine 9. Usa los tiempos de CPU del sistema en lugar de enumerar contadores PDH al iniciar. Lee los registros de procesos aunque no estén alineados y usa FreeType para las fuentes. No hay mediciones inventadas ni controladores simulados incluidos.
 
@@ -12,7 +18,7 @@ Esta compilación experimental se preparó para pruebas con Wine 9. Usa los tiem
 - Resources muestra memoria física y archivos de paginación, tráfico de red, CPU por núcleo y colas de Windows. La disponibilidad de temperatura, potencia, uso de GPU y memoria gráfica depende del equipo y los controladores. Se consultan ACPI, batería, NVIDIA NVML y, si está en ejecución y expone sus sensores por WMI, LibreHardwareMonitor. Una zona térmica de firmware puede medir otra parte del equipo además de la CPU. En equipos con varias GPU el HUD muestra el máximo de actividad y suma la VRAM observada.
 - En File Systems, seleccioná una unidad y usá ANALYZE SELECTED DISK. El mapa usa tamaños lógicos de los archivos accesibles. Omite puntos de unión y otros puntos de reanálisis. Puede contar enlaces duros más de una vez. Los permisos de Windows pueden dejar el análisis incompleto, en cuyo caso no se guarda en caché.
 - En HUD, elegí un perfil y pulsá Save & show HUD. Mantené ZENTOP abierto mientras jugás en ventana o sin bordes. El atajo predeterminado es Shift derecho + F12. Para cerrarlo usá Stop HUD. Se muestra en la pantalla principal. La resolución corresponde al área de la ventana activa. FPS, tiempos de cuadro y API gráfica requieren que RivaTuner Statistics Server (RTSS) ya esté midiendo ese juego. Los mínimos se estiman con los percentiles 1 y 0,1 de hasta 1.000 muestras del HUD. Los datos ausentes se indican con un guion.
-- Las preferencias quedan en el directorio de configuración del usuario, en ZENTOP. Los análisis van en la caché local del usuario. Esta versión no instala servicios ni controladores.
+- Con el MSI y el ZIP, las preferencias quedan en el directorio de configuración del usuario, en ZENTOP. Los análisis van en la caché local del usuario. Esta versión no instala servicios ni controladores.
 
 ## Compilar y empaquetar
 
@@ -28,3 +34,11 @@ python3 package-windows.py --gtk "$UCRT"
 ```
 
 El empaquetador admite --exe para otra ruta de compilación. Copia las dependencias del ejecutable y de los cargadores de imágenes, incluye los temas, fuentes y licencias y genera dist/ZENTOP-Windows-x64.zip. Los binarios GTK proceden de https://repo.msys2.org/mingw/ucrt64/ y se distribuyen con sus avisos en licenses. El código de ZENTOP se distribuye bajo la licencia incluida en LICENSE.
+
+Para generar el EXE portátil y el MSI a partir del mismo ZIP, instalá NSIS con soporte amd64-unicode y wixl en Linux. Desde `ZENTOP RUST` ejecutá el siguiente comando con el ZIP recién generado.
+
+```bash
+python3 packaging/distribute.py ../dist/ZENTOP-Windows-x64.zip
+```
+
+Los paquetes y sus sumas SHA-256 quedan junto al ZIP. Usá un ZIP de confianza compilado desde la misma versión del proyecto.

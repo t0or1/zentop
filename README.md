@@ -2,9 +2,11 @@
 
 A native desktop system monitor written in Rust with GTK3. On Linux it reads `/proc` and `/sys` directly.
 
-The [Windows x64 preview](ZENTOP%20RUST/WINDOWS.md) shares the desktop UI and themes. It uses Windows process snapshots, performance counters and DXGI. [Download the Windows alpha](https://github.com/t0or1/zentop/releases/tag/windows-v0.101.0-alpha.1) and extract the entire portable ZIP before opening `zentop.exe`. Windows hardware validation is pending.
+[Download ZENTOP for Linux, Windows or Android](https://github.com/t0or1/zentop/releases/latest).
 
-The [Android preview](ZENTOP%20ANDROID/README.md) is a separate native app for Android 10+ with an optional Shizuku process reader. [Download the Android alpha](https://github.com/t0or1/zentop/releases/tag/android-v0.1.0-alpha.3).
+* **Linux x86_64** — Extract the tar.gz archive and run `bash install.sh` from the extracted directory.
+* **[Windows 10/11 x64](ZENTOP%20RUST/WINDOWS.md)** — Run the portable EXE or install the MSI for a Start menu shortcut. The Windows alpha shares the desktop UI and themes. Tested under Wine, pending native Windows validation.
+* **[Android 10+](ZENTOP%20ANDROID/README.md)** — Install the signed alpha APK. Shizuku is optional for live process data.
 
 ## Look
 
