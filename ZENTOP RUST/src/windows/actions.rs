@@ -16,6 +16,10 @@ impl std::fmt::Display for Pid {
         write!(f, "{}", self.0)
     }
 }
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "shared actions use rustix signal names on both platforms"
+)]
 pub(super) enum Signal {
     TERM,
     KILL,

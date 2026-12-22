@@ -147,6 +147,7 @@ impl ZentopWindow {
             let hdr_mem = header_stat(&header, "MEM", &ctx);
             let hdr_cpu = header_stat(&header, "CPU", &ctx);
             let compact_button = gtk::Button::with_label("COMPACT");
+            AppContext::pointer_button(&compact_button);
             compact_button.style_context().add_class("zt-icon-btn");
             compact_button.set_tooltip_text(Some("Show just global CPU and RAM"));
             let target = weak.clone();
@@ -157,6 +158,7 @@ impl ZentopWindow {
             });
             header.pack_end(&compact_button, false, false, 0);
             let hud = gtk::Button::with_label("HUD");
+            AppContext::pointer_button(&hud);
             hud.style_context().add_class("zt-icon-btn");
             hud.set_tooltip_text(Some(if cfg!(windows) {
                 "Configure the gaming overlay"

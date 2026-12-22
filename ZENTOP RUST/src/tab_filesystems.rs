@@ -554,7 +554,11 @@ impl Inner {
         let message = if scan.cancel.load(Ordering::Relaxed) {
             format!("Cancelled, partial results for {mountpoint} (not saved).")
         } else if let Some(error) = report.error {
-            format!("Incomplete scan for {mountpoint}: {error}. Results were not saved.")
+            if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied {
+                format!("{mountpoint} · Accessible files only · {error} · Not cached")
+            } else {
+                format!("Incomplete scan for {mountpoint}: {error}. Results were not saved.")
+            }
         } else {
             let persistence = match self.cache.borrow_mut().put_for_partition(
                 &partition,

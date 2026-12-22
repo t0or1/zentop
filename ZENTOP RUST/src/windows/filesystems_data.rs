@@ -1,4 +1,7 @@
+#[path = "scan_errors.rs"]
+mod scan_errors;
 pub use crate::model::{Partition, ScanEntry};
+use scan_errors::ScanErrors;
 use std::{
     fs, io,
     os::windows::fs::MetadataExt,
@@ -98,6 +101,7 @@ fn scan_inner(path: &Path, cancel: &AtomicBool) -> io::Result<ScanReport> {
         entries: vec![],
         error: None,
     };
+    let mut issues = ScanErrors::default();
     let mut jobs = Vec::new();
     for entry in fs::read_dir(path)? {
         if cancel.load(Ordering::Relaxed) {
@@ -112,11 +116,11 @@ fn scan_inner(path: &Path, cancel: &AtomicBool) -> io::Result<ScanReport> {
                         if m.is_dir() { 0 } else { m.len() },
                         m.is_dir(),
                     ),
-                    None,
+                    ScanErrors::default(),
                 ));
             }
             Err(error) => {
-                report.error.get_or_insert(error);
+                issues.record(error);
             }
             _ => {}
         }
@@ -139,13 +143,14 @@ fn scan_inner(path: &Path, cancel: &AtomicBool) -> io::Result<ScanReport> {
     });
     for (_, entry, err) in jobs {
         report.entries.push(entry);
-        report.error = report.error.or(err);
+        issues.merge(err);
     }
+    report.error = issues.finish();
     Ok(report)
 }
 // Logical sizes only. Directory enumeration already contains file lengths.
 // Never descend through junctions, symlinks or cloud placeholders.
-fn directory_size(root: PathBuf, cancel: &AtomicBool, error: &mut Option<io::Error>) -> u64 {
+fn directory_size(root: PathBuf, cancel: &AtomicBool, error: &mut ScanErrors) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
@@ -155,7 +160,7 @@ fn directory_size(root: PathBuf, cancel: &AtomicBool, error: &mut Option<io::Err
         let reader = match fs::read_dir(dir) {
             Ok(r) => r,
             Err(e) => {
-                error.get_or_insert(e);
+                error.record(e);
                 continue;
             }
         };
@@ -172,7 +177,7 @@ fn directory_size(root: PathBuf, cancel: &AtomicBool, error: &mut Option<io::Err
                     }
                 }
                 Err(e) => {
-                    error.get_or_insert(e);
+                    error.record(e);
                 }
                 _ => {}
             }

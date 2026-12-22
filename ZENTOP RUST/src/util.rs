@@ -295,11 +295,28 @@ impl AppContext {
         self.window.upgrade()
     }
 
+    // Clicking navigation must not leave a keyboard indicator on the old tab.
+    // Keep can-focus intact so Tab and arrow navigation remain available.
+    pub(crate) fn pointer_button(button: &impl IsA<gtk::Widget>) {
+        button.set_focus_on_click(false);
+        button.connect_button_press_event(|button, _| {
+            if let Some(window) = button.toplevel().and_downcast::<gtk::Window>() {
+                window.set_focus_visible(false);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
     pub(crate) fn subtabs(&self, stack: &gtk::Stack) -> gtk::StackSwitcher {
         let switcher = gtk::StackSwitcher::new();
         switcher.set_stack(Some(stack));
         switcher.set_homogeneous(false);
         switcher.style_context().add_class("zt-subtabs");
+        switcher.connect_realize(|tabs| {
+            for child in tabs.children() {
+                Self::pointer_button(&child);
+            }
+        });
         if let Some(window) = self.window() {
             let weak = switcher.downgrade();
             let sync_focus = move |window: &gtk::Window| {

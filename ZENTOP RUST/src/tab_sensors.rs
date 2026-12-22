@@ -321,8 +321,10 @@ impl SensorsPage {
         }
 
         self.empty.set_label(match self.kind {
-            SensorKind::Power if cfg!(windows) => "Waiting for supported power sensors. Sources include battery, NVIDIA and LibreHardwareMonitor.",
-            SensorKind::Temp if cfg!(windows) => "Waiting for thermal sensors. Windows ACPI, NVIDIA and LibreHardwareMonitor are supported.",
+            #[cfg(windows)]
+            _ if hub.probing() => "Checking Windows and hardware sensors…",
+            SensorKind::Power if cfg!(windows) => "No power readings available. For additional CPU sensors, run LibreHardwareMonitor with WMI enabled. ZENTOP retries automatically.",
+            SensorKind::Temp if cfg!(windows) => "No temperature readings available. For additional CPU sensors, run LibreHardwareMonitor with WMI enabled. ZENTOP retries automatically.",
             SensorKind::Power => "No power sensors found. They come from RAPL, hwmon drivers (amdgpu, zenpower, i915), batteries and NVIDIA's NVML.",
             SensorKind::Temp => "No temperature sensors found. They come from hwmon drivers; running \"sudo sensors-detect\" (lm-sensors) can load the right ones.",
         });

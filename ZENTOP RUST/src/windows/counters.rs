@@ -46,7 +46,18 @@ impl Query {
         }
         Some(unsafe { v.Anonymous.doubleValue })
     }
-    pub fn values(&self, i: usize, mut visit: impl FnMut(&str, f64)) {
+    pub fn values(&self, i: usize, visit: impl FnMut(&str, f64)) {
+        self.formatted(i, PDH_FMT_DOUBLE, visit);
+    }
+    pub fn performance(&self, mut visit: impl FnMut(usize, f64)) {
+        const PDH_FMT_NOCAP100: u32 = 0x8000;
+        self.formatted(0, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, |key, pct| {
+            if let Some(index) = key.strip_prefix("0,").and_then(|n| n.parse().ok()) {
+                visit(index, pct);
+            }
+        });
+    }
+    fn formatted(&self, i: usize, format: u32, mut visit: impl FnMut(&str, f64)) {
         let h = self.counters[i];
         if h.is_null() {
             return;
@@ -54,7 +65,7 @@ impl Query {
         for _ in 0..3 {
             let (mut n, mut count) = (0u32, 0u32);
             if unsafe {
-                PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut n, &mut count, ptr::null_mut())
+                PdhGetFormattedCounterArrayW(h, format, &mut n, &mut count, ptr::null_mut())
             } != PDH_MORE_DATA
                 || n > 64 * 1024 * 1024
             {
@@ -63,9 +74,8 @@ impl Query {
             let mut data = vec![0u64; (n as usize).div_ceil(8)];
             let bytes = size_of_val(data.as_slice());
             let items = data.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-            let status = unsafe {
-                PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut n, &mut count, items)
-            };
+            let status =
+                unsafe { PdhGetFormattedCounterArrayW(h, format, &mut n, &mut count, items) };
             if status == PDH_MORE_DATA {
                 continue;
             }

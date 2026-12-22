@@ -1,3 +1,5 @@
+#[path = "amd.rs"]
+mod amd;
 use crate::nvml::Nvml;
 use std::{
     collections::{HashMap, VecDeque},
@@ -175,6 +177,7 @@ fn readings(
     acpi: Option<&WMIConnection>,
     lhm: Option<&WMIConnection>,
     nv: Option<&std::rc::Rc<Nvml>>,
+    adl: Option<&amd::Adl>,
 ) -> Vec<Value> {
     let mut result = Vec::new();
     if let Some(conn)=acpi && let Ok(rows)=conn.raw_query::<Zone>("SELECT InstanceName, CurrentTemperature, CriticalTripPoint FROM MSAcpi_ThermalZoneTemperature"){
@@ -206,6 +209,9 @@ fn readings(
                 row.value.unwrap_or(f64::NAN),
             ));
         }
+    }
+    if let Some(api) = adl {
+        api.append(&mut result);
     }
     if let Some(api) = nv {
         for i in 0..api.count().unwrap_or(0).min(32) {
@@ -268,6 +274,7 @@ impl Monitor {
                 let mut lhm = None;
                 let mut next = Instant::now();
                 let mut nv = None;
+                let mut adl = None;
                 while requests.recv().is_ok() {
                     if Instant::now() >= next {
                         acpi = com
@@ -275,13 +282,24 @@ impl Monitor {
                         lhm = com.and_then(|c| {
                             WMIConnection::with_namespace_path(r"ROOT\LibreHardwareMonitor", c).ok()
                         });
+                        if adl.is_none() {
+                            adl = amd::Adl::open();
+                        }
+                        if let Some(api) = &mut adl {
+                            api.detect();
+                        }
                         if nv.is_none() {
                             nv = Nvml::open();
                         }
                         next = Instant::now() + Duration::from_secs(30);
                     }
                     if output
-                        .send(readings(acpi.as_ref(), lhm.as_ref(), nv.as_ref()))
+                        .send(readings(
+                            acpi.as_ref(),
+                            lhm.as_ref(),
+                            nv.as_ref(),
+                            adl.as_ref(),
+                        ))
                         .is_err()
                     {
                         break;
@@ -351,9 +369,10 @@ impl SensorHub {
         }
     }
     pub fn group_rank(group: &str) -> usize {
-        if group.contains("cpu") {
+        if group.contains("cpu") || group.starts_with("AMD CPU") {
             0
-        } else if group.contains("gpu") || group.starts_with("GPU") {
+        } else if group.contains("gpu") || group.starts_with("GPU") || group.starts_with("AMD GPU")
+        {
             1
         } else {
             2
@@ -362,16 +381,21 @@ impl SensorHub {
     pub fn rapl_setup() -> RaplSetup {
         RaplSetup::NotSetUp
     }
+    pub(crate) fn probing(&self) -> bool {
+        self.monitor.last.is_none()
+    }
     pub fn topology_changed(&mut self) -> bool {
+        let first = self.probing();
         self.fresh = self.monitor.poll();
         self.fresh
-            && self
-                .monitor
-                .values
-                .iter()
-                .filter(|v| matches!(v.kind.as_str(), "Power" | "Temperature"))
-                .map(|v| &v.id)
-                .ne(self.ids.iter())
+            && (first
+                || self
+                    .monitor
+                    .values
+                    .iter()
+                    .filter(|v| matches!(v.kind.as_str(), "Power" | "Temperature"))
+                    .map(|v| &v.id)
+                    .ne(self.ids.iter()))
     }
     pub fn discover(&mut self) {
         self.power.clear();
@@ -390,6 +414,7 @@ impl SensorHub {
             let what = match v.source {
                 "ACPI" => "Firmware thermal zone",
                 "Windows" => "Battery power, absolute rate",
+                "AMD ADL" => "AMD driver sensor",
                 "NVML" => "NVIDIA GPU",
                 _ => "LibreHardwareMonitor",
             };
@@ -433,4 +458,30 @@ impl SensorHub {
             }
         }
     }
+}
+
+#[test]
+fn first_empty_probe_finishes_discovery_and_retries() {
+    let mut hub = SensorHub::new();
+    let (send, rx) = mpsc::sync_channel(1);
+    hub.monitor.rx = rx;
+    send.send(vec![]).unwrap();
+    assert!(hub.topology_changed());
+    hub.discover();
+    send.send(vec![]).unwrap();
+    assert!(!hub.topology_changed());
+    send.send(vec![Value::new(
+        "adl/0/33".into(),
+        "AMD CPU 0".into(),
+        "CPU".into(),
+        "Power",
+        "AMD ADL",
+        23.,
+    )])
+    .unwrap();
+    assert!(hub.topology_changed());
+    hub.discover();
+    hub.sample(SensorKind::Power);
+    assert_eq!(hub.power[0].value, 23.);
+    assert_eq!(hub.power[0].source, "AMD ADL");
 }

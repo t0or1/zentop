@@ -93,7 +93,7 @@ impl ProcessCache {
                     let bytes = p.ImageName.Length as usize;
                     if bytes > 0
                         && start >= base
-                        && start % 2 == 0
+                        && start.is_multiple_of(2)
                         && start.saturating_add(bytes) <= base + len
                     {
                         let text =
@@ -121,8 +121,8 @@ impl ProcessCache {
                 // mask gives an unambiguous process-level CPU number.
                 let cpuid = if pie {
                     -1
-                } else if let Some(previous) =
-                    old.filter(|r| !r.user.is_empty() && (self.round + pid as u64) % 10 != 0)
+                } else if let Some(previous) = old
+                    .filter(|r| !r.user.is_empty() && !(self.round + pid as u64).is_multiple_of(10))
                 {
                     previous.cpuid
                 } else {

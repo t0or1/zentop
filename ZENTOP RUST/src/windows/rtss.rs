@@ -36,7 +36,7 @@ pub(super) fn read(pid: u32) -> Option<Frame> {
         return None;
     }
     let word = |offset: usize| {
-        if offset.checked_add(4)? > info.RegionSize || offset % 4 != 0 {
+        if offset.checked_add(4)? > info.RegionSize || !offset.is_multiple_of(4) {
             return None;
         }
         Some(unsafe { std::ptr::read_volatile(base.add(offset).cast::<u32>()) })

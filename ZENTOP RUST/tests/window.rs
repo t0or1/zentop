@@ -71,6 +71,16 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
 
     let children = root.children();
     let header = children[0].downcast_ref::<gtk::Box>().unwrap();
+    for name in ["HUD", "COMPACT"] {
+        let button = header
+            .children()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some(name))
+            .unwrap();
+        assert!(button.can_focus());
+        assert!(!gtk::prelude::WidgetExt::gets_focus_on_click(&button));
+    }
     let panel = children[2].downcast_ref::<gtk::Box>().unwrap();
     let click = |bar: &gtk::Box, label: &str| {
         bar.children()

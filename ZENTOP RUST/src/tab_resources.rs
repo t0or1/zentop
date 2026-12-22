@@ -207,7 +207,7 @@ struct GeneralPage {
     tx_label: gtk::Label,
     ram_bar: EasedBar,
     swap_bar: EasedBar,
-    core_grid: gtk::Grid,
+    core_grid: gtk::FlowBox,
     cores: RefCell<Vec<CoreRow>>,
     swap_desc: gtk::Label,
     net_desc: gtk::Label,
@@ -233,9 +233,12 @@ impl GeneralPage {
         describe(&cpu_row, hardware.cpu_model());
         let cpu_graph = HistoryGraph::new(ctx.theme.clone(), ["g-cpu"], 100.0, false, 120);
         content.pack_start(cpu_graph.widget(), false, false, 0);
-        let core_grid = gtk::Grid::new();
+        let core_grid = gtk::FlowBox::new();
         core_grid.set_row_spacing(10);
-        core_grid.set_column_spacing(24);
+        core_grid.set_column_spacing(18);
+        core_grid.set_homogeneous(true);
+        core_grid.set_min_children_per_line(1);
+        core_grid.set_selection_mode(gtk::SelectionMode::None);
         core_grid.set_margin_top(6);
         let cores = {
             let mut sampler = ctx.sampler.borrow_mut();
@@ -389,13 +392,13 @@ impl GeneralPage {
     }
 }
 
-fn build_core_rows(ctx: &AppContext, grid: &gtk::Grid, ids: &[usize]) -> Vec<CoreRow> {
+fn build_core_rows(ctx: &AppContext, grid: &gtk::FlowBox, ids: &[usize]) -> Vec<CoreRow> {
     for child in grid.children() {
         grid.remove(&child);
     }
-    let cols = if ids.len() <= 4 { 2 } else { 4 };
+    grid.set_max_children_per_line(if ids.len() <= 4 { 2 } else { 4 });
     let mut cores = Vec::with_capacity(ids.len());
-    for (slot, id) in ids.iter().enumerate() {
+    for id in ids {
         let name = ui::label(&format!("CORE {id}"), "bar-label", 0.0);
         name.set_width_chars(7);
         let bar = EasedBar::new(ctx.theme.clone(), "cpu-bar");
@@ -408,12 +411,17 @@ fn build_core_rows(ctx: &AppContext, grid: &gtk::Grid, ids: &[usize]) -> Vec<Cor
         freq.set_width_chars(8);
         freq.set_attributes(Some(&ctx.tnum));
         freq.set_no_show_all(true);
-        let row = (slot / cols) as i32;
-        let col = ((slot % cols) * 4) as i32;
-        grid.attach(&name, col, row, 1, 1);
-        grid.attach(&freq, col + 1, row, 1, 1);
-        grid.attach(&bar.bar, col + 2, row, 1, 1);
-        grid.attach(&value, col + 3, row, 1, 1);
+        #[cfg(windows)]
+        freq.set_tooltip_text(Some("Estimated from processor performance when available. Otherwise the Windows-reported clock may stay at its nominal value."));
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.pack_start(&name, false, false, 0);
+        line.pack_start(&freq, false, false, 0);
+        line.pack_start(&bar.bar, true, true, 0);
+        line.pack_start(&value, false, false, 0);
+        let cell = gtk::FlowBoxChild::new();
+        cell.set_can_focus(false);
+        cell.add(&line);
+        grid.insert(&cell, -1);
         cores.push(CoreRow { bar, value, freq });
     }
     grid.show_all();

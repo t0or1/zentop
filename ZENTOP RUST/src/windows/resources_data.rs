@@ -1,3 +1,6 @@
+#[path = "clock.rs"]
+mod clock;
+use crate::counters::Query;
 pub use crate::model::MemSnapshot;
 use ntapi::ntexapi::{
     NtQuerySystemInformation, SYSTEM_PAGEFILE_INFORMATION as PageFile,
@@ -14,6 +17,7 @@ pub struct ResourcesSampler {
     page: u64,
     samples: Vec<Times>,
     previous: Vec<Option<(i64, i64)>>,
+    performance: Option<Query>,
     frequency: Vec<PROCESSOR_POWER_INFORMATION>,
     files: Vec<u64>,
     ids: Vec<usize>,
@@ -75,6 +79,7 @@ impl ResourcesSampler {
         let mut result = Self {
             samples: vec![unsafe { std::mem::zeroed() }; n],
             previous: vec![None; n],
+            performance: None,
             frequency: vec![PROCESSOR_POWER_INFORMATION::default(); n],
             files: vec![0; 2048],
             system,
@@ -156,14 +161,25 @@ impl ResourcesSampler {
                 size,
             )
         };
+        self.core_mhz.fill(f64::NAN);
+        let query = self.performance.get_or_insert_with(|| {
+            Query::new(&[r"\Processor Information(*)\% Processor Performance"])
+        });
+        if query.collect() {
+            query.performance(|i, pct| {
+                if let Some(slot) = self.core_mhz.get_mut(i) {
+                    *slot = pct;
+                }
+            });
+        }
         self.has_freq = false;
         for (v, cpu) in self.core_mhz.iter_mut().zip(&self.frequency) {
             *v = if status == 0 {
-                cpu.CurrentMhz as f64
+                clock::effective_mhz(cpu.MaxMhz, cpu.CurrentMhz, *v)
             } else {
-                0.
+                f64::NAN
             };
-            self.has_freq |= *v > 0.;
+            self.has_freq |= v.is_finite();
         }
     }
     pub fn sample_memory(&mut self) -> MemSnapshot {

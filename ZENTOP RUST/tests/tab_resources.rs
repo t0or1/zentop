@@ -52,6 +52,7 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
         .downcast_ref::<gtk::StackSwitcher>()
         .unwrap();
     assert!(switcher.children()[0].can_focus());
+    assert!(switcher.children().iter().all(|b| !b.gets_focus_on_click()));
     window.set_focus_visible(true);
     assert!(switcher.style_context().has_class("zt-keyboard"));
     window.set_focus_visible(false);
@@ -89,27 +90,23 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
         row_text(&content[5]),
         ["SWAP", "", "512.0KB / 1.0MB  ·  50%"]
     );
-    let grid = content[2].downcast_ref::<gtk::Grid>().unwrap();
-    let clock = grid
-        .child_at(1, 0)
-        .unwrap()
-        .downcast::<gtk::Label>()
-        .unwrap();
-    assert_eq!(clock.label(), "2.10 GHz");
-    assert!(clock.is_visible());
-    assert_eq!(
-        grid.child_at(4, 0)
+    let grid = content[2].downcast_ref::<gtk::FlowBox>().unwrap();
+    let field = |index, slot: usize| {
+        grid.child_at_index(index)
             .unwrap()
+            .child()
+            .and_downcast::<gtk::Box>()
+            .unwrap()
+            .children()[slot]
+            .clone()
             .downcast::<gtk::Label>()
             .unwrap()
-            .label(),
-        "CORE 2"
-    );
-    let sparse_value = grid
-        .child_at(7, 0)
-        .unwrap()
-        .downcast::<gtk::Label>()
-        .unwrap();
+    };
+    let clock = field(0, 1);
+    assert_eq!(clock.label(), "2.10 GHz");
+    assert!(clock.is_visible());
+    assert_eq!(field(1, 0).label(), "CORE 2");
+    let sparse_value = field(1, 3);
     assert_eq!(sparse_value.label(), "-");
 
     let sparse_freq = sys_root.join("devices/system/cpu/cpu2/cpufreq");
@@ -128,14 +125,7 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
     .unwrap();
     assert!(tab.refresh());
     assert_eq!(sparse_value.label(), "100%");
-    assert_eq!(
-        grid.child_at(5, 0)
-            .unwrap()
-            .downcast::<gtk::Label>()
-            .unwrap()
-            .label(),
-        "2.80 GHz"
-    );
+    assert_eq!(field(1, 1).label(), "2.80 GHz");
 
     let expander = content
         .last()

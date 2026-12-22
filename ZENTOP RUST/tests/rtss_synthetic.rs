@@ -61,7 +61,7 @@ impl Fixture {
         result
     }
     fn write(&self, offset: usize, value: u32) {
-        assert!(offset <= 4092 && offset % 4 == 0);
+        assert!(offset <= 4092 && offset.is_multiple_of(4));
         unsafe {
             self.1
                 .Value

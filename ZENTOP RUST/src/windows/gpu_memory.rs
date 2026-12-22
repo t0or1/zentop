@@ -5,15 +5,15 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
 #[derive(Default)]
 pub(crate) struct GpuMemorySampler {
-    adapters: BTreeMap<String, (String, u64, u64)>,
+    adapters: Option<Adapters>,
     detected: Option<std::time::Instant>,
     devices: Option<Query>,
     processes: Option<Query>,
 }
-fn adapters() -> BTreeMap<String, (String, u64, u64)> {
+fn adapters() -> Option<Adapters> {
     let mut result = BTreeMap::new();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
-        return result;
+        return None;
     };
     for i in 0..64 {
         let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else {
@@ -43,7 +43,7 @@ fn adapters() -> BTreeMap<String, (String, u64, u64)> {
             ),
         );
     }
-    result
+    Some(result)
 }
 fn memory(query: &Query) -> HashMap<String, ProcessGpuMemory> {
     let mut map = HashMap::<String, ProcessGpuMemory>::new();
@@ -69,6 +69,18 @@ fn usage(n: Option<u64>, total: u64) -> Option<GpuMemoryUsage> {
         reserved: None,
     })
 }
+type Adapters = BTreeMap<String, (String, u64, u64)>;
+// WDDM also reports software devices and counters left by disconnected GPUs.
+// Only use counter-only identities if DXGI itself could not be queried.
+fn device_list(adapters: Option<&Adapters>, stats: &HashMap<String, ProcessGpuMemory>) -> Adapters {
+    adapters.cloned().unwrap_or_else(|| {
+        stats
+            .keys()
+            .enumerate()
+            .map(|(i, id)| (id.clone(), (format!("WDDM adapter {i}"), 0, 0)))
+            .collect()
+    })
+}
 impl GpuMemorySampler {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -88,11 +100,7 @@ impl GpuMemorySampler {
             self.adapters = adapters();
             self.detected = Some(std::time::Instant::now());
         }
-        let mut list = self.adapters.clone();
-        for id in stats.keys() {
-            list.entry(id.clone())
-                .or_insert_with(|| ("GPU".into(), 0, 0));
-        }
+        let list = device_list(self.adapters.as_ref(), &stats);
         let mut engines = HashMap::<String, f64>::new();
         if ok {
             q.values(2, |key, value| {
@@ -157,5 +165,18 @@ impl GpuMemorySampler {
         for row in rows {
             row.gpu_memory = map.remove(&row.pid).unwrap_or_default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn do_not_reintroduce_software_or_orphan_counters() {
+        let physical = BTreeMap::from([("radeon".into(), ("Radeon".into(), 8, 12))]);
+        let stats = HashMap::from([("unknown".into(), ProcessGpuMemory::default())]);
+        assert_eq!(device_list(Some(&physical), &stats).len(), 1);
+        assert!(device_list(Some(&Adapters::new()), &stats).is_empty());
+        assert_eq!(device_list(None, &stats).len(), 1);
     }
 }
