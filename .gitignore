@@ -1,3 +1,5 @@
 /zentop
 *.c
 dist/
+
+/research_notes/
