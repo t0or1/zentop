@@ -230,9 +230,8 @@ private fun Chart(rows: List<Reading>, lines: List<Series>, maximum: Float) {
 }
 
 @Composable
-fun Breakdown(items: List<Tile>, format: (Long) -> String) {
+fun Breakdown(top: List<Tile>, format: (Long) -> String) {
     val p = LocalColors.current
-    val top = slices(items)
     if (top.isEmpty()) return
     val sum = top.sumOf { it.size }.toFloat()
     val colors = top.indices.map { lerp(p.accent, p.hot, it.toFloat() / (top.size - 1).coerceAtLeast(1)) }

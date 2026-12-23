@@ -11,8 +11,8 @@ android {
         applicationId 'io.github.t0or1.zentop'
         minSdk 29
         targetSdk 36
-        versionCode 3
-        versionName '0.1.0-alpha.3'
+        versionCode 4
+        versionName '0.1.0-alpha.4'
     }
     buildFeatures { compose true; aidl true }
     compileOptions {

@@ -14,29 +14,36 @@ import kotlinx.coroutines.flow.*
 class Zentop : Application() {
     val prefs by lazy { getSharedPreferences("display", MODE_PRIVATE) }
     val advanced by lazy { Advanced(this) }
+    val resourcesVisible = MutableStateFlow(false)
     val processes = MutableStateFlow(false)
     val seconds by lazy { MutableStateFlow(prefs.getInt("seconds", 2).coerceIn(1, 5)) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @OptIn(ExperimentalCoroutinesApi::class)
     val frames by lazy {
-        combine(advanced.reader, processes, seconds) { reader, list, s -> Triple(reader, list, s) }
-            .flatMapLatest { (reader, list, s) ->
-                flow {
-                    val sampler = Sampler(this@Zentop)
-                    while (currentCoroutineContext().isActive) {
-                        val raw = try { reader?.sample(list) } catch (_: Exception) {
-                            withContext(Dispatchers.Main) {
-                                if (advanced.reader.value === reader) advanced.close("Disconnected")
-                            }
-                            null
+        flow {
+            // Keep network and CPU baselines across tab changes, reset on backgrounding.
+            val sampler = Sampler(this@Zentop)
+            val requests = combine(advanced.reader, processes, resourcesVisible, seconds, ::Request)
+            emitAll(requests.transformLatest { (reader, list, sensors, interval) ->
+                while (currentCoroutineContext().isActive) {
+                    val raw = try { reader?.sample(list, sensors) } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        withContext(Dispatchers.Main) {
+                            if (advanced.reader.value === reader) advanced.close("Disconnected")
                         }
-                        emit(sampler.collect(raw, list))
-                        delay(s * 1000L)
+                        null
                     }
-                }.flowOn(Dispatchers.IO)
-            }.stateIn(scope, SharingStarted.WhileSubscribed(0, 0), Frame())
+                    currentCoroutineContext().ensureActive()
+                    emit(sampler.collect(raw, list, sensors))
+                    delay(interval * 1000L)
+                }
+            })
+        }.flowOn(Dispatchers.IO).stateIn(scope, SharingStarted.WhileSubscribed(0, 0), Frame())
     }
 }
+
+private data class Request(val reader: IReader?, val list: Boolean, val sensors: Boolean, val interval: Int)
 
 private class Sampler(private val app: Application) {
     private val memory = app.getSystemService(ActivityManager::class.java)
@@ -52,7 +59,7 @@ private class Sampler(private val app: Application) {
     private var disk: Storage? = null
     private var memoryAt = -5000L
 
-    fun collect(raw: String?, list: Boolean): Frame {
+    fun collect(raw: String?, list: Boolean, readSensors: Boolean): Frame {
         val at = SystemClock.elapsedRealtime()
         val elapsed = at - last.now.at
         if (at - memoryAt >= 5000) {
@@ -64,14 +71,14 @@ private class Sampler(private val app: Application) {
             disk = storage(stat.totalBytes, stat.freeBytes, stat.availableBytes)
             diskAt = at
         }
-        val bat = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val bat = if (readSensors) app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) else null
         val level = bat?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = bat?.getIntExtra(BatteryManager.EXTRA_SCALE, 0) ?: 0
-        val current = runCatching { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) }
+        val current = if (!readSensors) null else runCatching { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) }
             .getOrNull()?.takeUnless { it == Int.MIN_VALUE }
         val sensors = mutableMapOf<String, Float>()
         val tasks = mutableListOf<Task>()
-        val old = last.tasks.associateBy { it.pid }
+        val old = if (list) last.tasks.associateBy { it.pid } else emptyMap()
         var cpu: CpuTicks? = null
         var truncated = false
         raw?.lineSequence()?.forEach { line ->
@@ -99,7 +106,7 @@ private class Sampler(private val app: Application) {
             if (scale > 0 && level >= 0) 100 * level / scale else null,
             bat?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
                 ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)?.div(10f),
-            current, runCatching { power.currentThermalStatus }.getOrNull(),
+            current, if (readSensors) runCatching { power.currentThermalStatus }.getOrNull() else null,
             rate(down, rx, elapsed), rate(up, tx, elapsed), share(cpu, ticks), sensors)
         ticks = cpu
         rx = down

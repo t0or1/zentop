@@ -58,6 +58,14 @@ impl Query {
         });
     }
     fn formatted(&self, i: usize, format: u32, mut visit: impl FnMut(&str, f64)) {
+        self.formatted_wide(i, format, |name, v| {
+            visit(&String::from_utf16_lossy(name), v)
+        });
+    }
+    pub fn wide_values(&self, i: usize, visit: impl FnMut(&[u16], f64)) {
+        self.formatted_wide(i, PDH_FMT_DOUBLE, visit);
+    }
+    fn formatted_wide(&self, i: usize, format: u32, mut visit: impl FnMut(&[u16], f64)) {
         let h = self.counters[i];
         if h.is_null() {
             return;
@@ -97,7 +105,7 @@ impl Query {
                 if let Some(end) = name.iter().position(|&v| v == 0) {
                     let v = unsafe { item.FmtValue.Anonymous.doubleValue };
                     if v.is_finite() {
-                        visit(&String::from_utf16_lossy(&name[..end]), v);
+                        visit(&name[..end], v);
                     }
                 }
             }

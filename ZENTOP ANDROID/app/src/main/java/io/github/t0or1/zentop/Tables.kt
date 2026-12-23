@@ -109,7 +109,10 @@ fun Apps(app: Zentop) {
             Choice("Refresh") { refresh++ }
         }
         LazyColumn(Modifier.weight(1f)) {
-            item { Breakdown(rows.map { Tile(it.label, it.duration) }, ::duration) }
+            item {
+                val chart = remember(rows) { slices(rows.map { Tile(it.label, it.duration) }) }
+                Breakdown(chart, ::duration)
+            }
             if (rows.isEmpty()) item { Hint(if (data == null) "Loading…" else "No usage data for this selection.") }
             items(rows, key = { it.pkg }) { row ->
                 Row(Modifier.clickable { inspect = row }.fillMaxWidth().padding(vertical = 12.dp),
@@ -165,8 +168,7 @@ fun Processes(app: Zentop) {
     }
     val current = paused ?: frame
     val rows = remember(current.tasks, query, cpu) {
-        current.tasks.filter { it.name.contains(query, true) || it.pid.toString() == query }
-            .sortedByDescending { if (cpu) it.cpu?.toDouble() ?: -1.0 else it.rss.toDouble() }
+        processRows(current.tasks, query, cpu)
     }
     LaunchedEffect(state) {
         if (state != "ON") { paused = null; selected = null }

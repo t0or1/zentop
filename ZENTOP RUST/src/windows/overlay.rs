@@ -1,7 +1,7 @@
 use super::{Ink, Profile, THEMES, fmt};
 use crate::{
     counters::Query,
-    gpu_memory::{Activity, GpuMemorySampler},
+    gpu_memory::{Activity, GpuMemorySampler, process_id},
     native::{Handle, working_set},
     resources_data::ResourcesSampler,
     sensors_data::{Monitor, battery_watts},
@@ -155,10 +155,85 @@ impl Overlay {
         })
     }
 }
+// Profiles are immutable for the lifetime of the HUD worker.
+struct SensorMetric {
+    key: &'static str,
+    hardware: &'static str,
+    kind: &'static str,
+    filter: &'static str,
+    title: &'static str,
+    unit: &'static str,
+    value: Option<f64>,
+}
+impl SensorMetric {
+    fn new(key: &'static str) -> Option<Self> {
+        let (kind, filter, title, unit) = match key {
+            "gpu_temp" => ("Temperature", "", "GPU", "°C"),
+            "gpu_mem_temp" => ("Temperature", "memory", "VRAM", "°C"),
+            "gpu_junction_temp" => ("Temperature", "hot spot", "HOTSPOT", "°C"),
+            "gpu_voltage" => ("Voltage", "", "GPU", " V"),
+            "gpu_core_clock" => ("Clock", "core", "GPU", " MHz"),
+            "gpu_mem_clock" => ("Clock", "memory", "VRAM", " MHz"),
+            "gpu_fan" => ("Fan", "", "FAN", " RPM"),
+            "gpu_power_limit" => ("Power", "limit", "LIMIT", " W"),
+            "gpu_power" => ("Power", "", "GPU", " W"),
+            "cpu_power" => ("Power", "", "CPU", " W"),
+            "cpu_temp" => ("Temperature", "", "CPU", "°C"),
+            _ => return None,
+        };
+        let hardware = if key.starts_with("gpu_") {
+            "gpu"
+        } else {
+            "cpu"
+        };
+        Some(Self {
+            key,
+            hardware,
+            kind,
+            filter,
+            title,
+            unit,
+            value: None,
+        })
+    }
+}
+
+fn update_sensors<'a>(
+    metrics: &mut [SensorMetric],
+    readings: impl Iterator<Item = (&'a str, &'a str, &'a str, f64)>,
+) {
+    // poll() can expire readings even when no new sample arrived.
+    for metric in &mut *metrics {
+        metric.value = None;
+    }
+    for (group, kind, label, value) in readings {
+        if !value.is_finite() {
+            continue;
+        }
+        let mut hardware = None;
+        let mut name = None;
+        for metric in &mut *metrics {
+            if kind != metric.kind
+                || !hardware
+                    .get_or_insert_with(|| group.to_lowercase())
+                    .contains(metric.hardware)
+                || (!metric.filter.is_empty()
+                    && !name
+                        .get_or_insert_with(|| label.to_lowercase())
+                        .contains(metric.filter))
+            {
+                continue;
+            }
+            metric.value = Some(metric.value.map_or(value, |v| v.max(value)));
+        }
+    }
+}
+
 struct Data {
     resources: ResourcesSampler,
     gpu: GpuMemorySampler,
     monitor: Option<Monitor>,
+    sensors: Vec<SensorMetric>,
     vram: Option<Query>,
     pid: u32,
     history: VecDeque<(f64, f64)>,
@@ -175,26 +250,17 @@ fn sum(values: impl Iterator<Item = u64>) -> Option<u64> {
 }
 impl Data {
     fn new(p: &Profile) -> Self {
-        let sensors = p.metrics.iter().any(|k| {
-            matches!(
-                *k,
-                "gpu_temp"
-                    | "gpu_core_clock"
-                    | "gpu_mem_clock"
-                    | "gpu_power"
-                    | "cpu_temp"
-                    | "cpu_power"
-                    | "gpu_fan"
-                    | "gpu_voltage"
-                    | "gpu_mem_temp"
-                    | "gpu_junction_temp"
-                    | "gpu_power_limit"
-            )
-        });
+        let sensors: Vec<_> = p
+            .metrics
+            .iter()
+            .copied()
+            .filter_map(SensorMetric::new)
+            .collect();
         Self {
             resources: ResourcesSampler::new(),
             gpu: GpuMemorySampler::new(),
-            monitor: sensors.then(Monitor::new),
+            monitor: (!sensors.is_empty()).then(Monitor::new),
+            sensors,
             vram: p
                 .metrics
                 .contains(&"proc_vram")
@@ -209,24 +275,6 @@ impl Data {
             prev_io: None,
             shared: None,
         }
-    }
-    fn sensor(&self, gpu: bool, kind: &str, filter: &str) -> Option<f64> {
-        self.monitor
-            .as_ref()?
-            .values
-            .iter()
-            .filter(|v| {
-                let group = v.group.to_lowercase();
-                let label = v.label.to_lowercase();
-                let hardware = if gpu {
-                    group.contains("gpu")
-                } else {
-                    group.contains("cpu")
-                };
-                hardware && v.kind == kind && v.value.is_finite() && label.contains(filter)
-            })
-            .map(|v| v.value)
-            .reduce(f64::max)
     }
     fn render(&mut self, p: &Profile) -> String {
         let has = |k| p.metrics.contains(&k);
@@ -288,6 +336,12 @@ impl Data {
             }
             if let Some(m) = &mut self.monitor {
                 m.poll();
+                update_sensors(
+                    &mut self.sensors,
+                    m.values
+                        .iter()
+                        .map(|v| (v.group.as_str(), v.kind.as_str(), v.label.as_str(), v.value)),
+                );
             }
             if has("gpu_stats") || has("vram") {
                 let devices = self.gpu.sample_devices();
@@ -305,11 +359,11 @@ impl Data {
             }
             if let Some(q) = &mut self.vram {
                 self.game_vram = None;
-                let prefix = format!("pid_{pid}_");
                 if q.collect() {
-                    q.values(0, |name, n| {
-                        if name.starts_with(&prefix) {
-                            *self.game_vram.get_or_insert(0) += n as u64;
+                    q.wide_values(0, |name, n| {
+                        if process_id(name).and_then(|id| u32::try_from(id).ok()) == Some(pid) {
+                            let total = self.game_vram.get_or_insert(0);
+                            *total = total.saturating_add(n as u64);
                         }
                     });
                 }
@@ -318,7 +372,9 @@ impl Data {
         let mut rss = None;
         let mut read = None;
         let mut write = None;
-        if (has("procmem") || has("procmem_shared") || has("io_read") || has("io_write"))
+        let read_io = has("io_read");
+        let write_io = has("io_write");
+        if (has("procmem") || (has("procmem_shared") && slow) || read_io || write_io)
             && let Some(h) = Handle::open(pid as i32, 0)
             && let Some(ticks) = h.ticks()
         {
@@ -338,7 +394,7 @@ impl Data {
                 self.shared = working_set(pid as i32, ticks).map(|v| v.1);
             }
             let mut io = IO_COUNTERS::default();
-            if unsafe { GetProcessIoCounters(h.0, &mut io) } != 0 {
+            if (read_io || write_io) && unsafe { GetProcessIoCounters(h.0, &mut io) } != 0 {
                 let now = Instant::now();
                 if let Some((id, t, r, w)) =
                     self.prev_io
@@ -346,12 +402,12 @@ impl Data {
                     && ticks == id
                 {
                     let elapsed = now.duration_since(t).as_secs_f64().max(0.001);
-                    read = Some(fmt::rate(
-                        io.ReadTransferCount.saturating_sub(r) as f64 / elapsed,
-                    ));
-                    write = Some(fmt::rate(
-                        io.WriteTransferCount.saturating_sub(w) as f64 / elapsed,
-                    ));
+                    read = read_io.then(|| {
+                        fmt::rate(io.ReadTransferCount.saturating_sub(r) as f64 / elapsed)
+                    });
+                    write = write_io.then(|| {
+                        fmt::rate(io.WriteTransferCount.saturating_sub(w) as f64 / elapsed)
+                    });
                 }
             }
         }
@@ -402,23 +458,6 @@ impl Data {
                 "gpu_stats" => ("GPU", self.gpu_busy.map(|v| format!("{v}%"))),
                 "vram" => ("VRAM", self.gpu_used.map(|v| fmt::bytes(v as i64))),
                 "proc_vram" => ("GAME VRAM", self.game_vram.map(|v| fmt::bytes(v as i64))),
-                "gpu_temp" => ("GPU", number(self.sensor(true, "Temperature", ""), "°C")),
-                "gpu_mem_temp" => (
-                    "VRAM",
-                    number(self.sensor(true, "Temperature", "memory"), "°C"),
-                ),
-                "gpu_junction_temp" => (
-                    "HOTSPOT",
-                    number(self.sensor(true, "Temperature", "hot spot"), "°C"),
-                ),
-                "gpu_voltage" => ("GPU", number(self.sensor(true, "Voltage", ""), " V")),
-                "gpu_core_clock" => ("GPU", number(self.sensor(true, "Clock", "core"), " MHz")),
-                "gpu_mem_clock" => ("VRAM", number(self.sensor(true, "Clock", "memory"), " MHz")),
-                "gpu_fan" => ("FAN", number(self.sensor(true, "Fan", ""), " RPM")),
-                "gpu_power_limit" => ("LIMIT", number(self.sensor(true, "Power", "limit"), " W")),
-                "gpu_power" => ("GPU", number(self.sensor(true, "Power", ""), " W")),
-                "cpu_power" => ("CPU", number(self.sensor(false, "Power", ""), " W")),
-                "cpu_temp" => ("CPU", number(self.sensor(false, "Temperature", ""), "°C")),
                 "cpu_stats" => ("CPU", number(Some(self.resources.cpu_total), "%")),
                 "cpu_mhz" => (
                     "CPU",
@@ -477,7 +516,12 @@ impl Data {
                         .and_then(|d| d.format("%H:%M:%S").ok())
                         .map(|s| s.to_string()),
                 ),
-                _ => continue,
+                _ => {
+                    let Some(metric) = self.sensors.iter().find(|m| m.key == k) else {
+                        continue;
+                    };
+                    (metric.title, number(metric.value, metric.unit))
+                }
             };
             let color = if k.starts_with("gpu") || k.contains("vram") {
                 theme.c3
@@ -491,5 +535,76 @@ impl Data {
             ));
         }
         lines.join(if p.horizontal { "   " } else { "\n" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selected_sensors_keep_maxima_and_expire() {
+        let mut metrics: Vec<_> = [
+            "gpu_temp",
+            "gpu_mem_temp",
+            "gpu_junction_temp",
+            "cpu_temp",
+            "fps",
+        ]
+        .into_iter()
+        .filter_map(SensorMetric::new)
+        .collect();
+        assert_eq!(metrics.len(), 4);
+        update_sensors(
+            &mut metrics,
+            [
+                ("GPU 0", "Temperature", "Hot Spot", 79.),
+                ("GPU 0", "Temperature", "Memory", 67.),
+                ("GPU 1", "Temperature", "MEMORY", 70.),
+                ("GPU 0", "Clock", "Memory", 1100.),
+                ("CPU", "Temperature", "Core", 50.),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            metrics.iter().map(|m| m.value).collect::<Vec<_>>(),
+            [Some(79.), Some(70.), Some(79.), Some(50.)]
+        );
+        update_sensors(
+            &mut metrics,
+            [("GPU", "Temperature", "Memory", f64::NAN)].into_iter(),
+        );
+        assert!(metrics.iter().all(|m| m.value.is_none()));
+    }
+    #[test]
+    fn clock_power_and_fan_filters_do_not_cross_devices() {
+        let mut metrics: Vec<_> = [
+            "gpu_voltage",
+            "gpu_core_clock",
+            "gpu_mem_clock",
+            "gpu_fan",
+            "gpu_power_limit",
+            "gpu_power",
+            "cpu_power",
+        ]
+        .into_iter()
+        .filter_map(SensorMetric::new)
+        .collect();
+        update_sensors(
+            &mut metrics,
+            [
+                ("GPU", "Voltage", "Chip", 1.1),
+                ("GPU", "Clock", "Core", 1200.),
+                ("GPU", "Clock", "Memory", 800.),
+                ("GPU", "Fan", "Fan", 750.),
+                ("GPU", "Power", "Limit", 75.),
+                ("GPU", "Power", "Total", 80.),
+                ("CPU", "Power", "Package", 52.),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            metrics.iter().map(|m| m.value.unwrap()).collect::<Vec<_>>(),
+            [1.1, 1200., 800., 750., 75., 80., 52.]
+        );
     }
 }

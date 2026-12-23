@@ -36,12 +36,43 @@ fun parseTask(stat: String, pageSize: Long): Task? {
     val left = stat.indexOf('(')
     val right = stat.lastIndexOf(')')
     if (left < 1 || right <= left || pageSize <= 0) return null
-    val f = stat.substring(right + 1).trim().split(' ', limit = 23)
-    if (f.size < 22) return null
-    return Task(stat.substring(0, left).trim().toIntOrNull() ?: return null,
-        f[19].toLongOrNull() ?: return null, stat.substring(left + 1, right), f[0],
-        (f[21].toLongOrNull() ?: return null).coerceAtLeast(0) * pageSize,
-        (f[11].toLongOrNull() ?: return null) + (f[12].toLongOrNull() ?: return null))
+    var start = right + 1
+    while (start < stat.length && stat[start].isWhitespace()) start++
+    var state = ""
+    var user = 0L
+    var system = 0L
+    var born = 0L
+    // Walk fields 3..24 without allocating the unused columns or the tail.
+    for (field in 3..24) {
+        val end = stat.indexOf(' ', start).let { if (it < 0) stat.length else it }
+        when (field) {
+            3 -> state = stat.substring(start, end)
+            14 -> user = stat.substring(start, end).toLongOrNull() ?: return null
+            15 -> system = stat.substring(start, end).toLongOrNull() ?: return null
+            22 -> born = stat.substring(start, end).toLongOrNull() ?: return null
+            24 -> {
+                val pages = stat.substring(start, end).trimEnd().toLongOrNull() ?: return null
+                val pid = stat.substring(0, left).trim().toIntOrNull() ?: return null
+                return Task(pid, born, stat.substring(left + 1, right), state,
+                    pages.coerceAtLeast(0) * pageSize, user + system)
+            }
+        }
+        if (end == stat.length) return null
+        start = end + 1
+    }
+    return null
+}
+
+internal fun processRows(tasks: List<Task>, query: String, cpu: Boolean): List<Task> {
+    if (tasks.isEmpty()) return emptyList()
+    val rows = if (query.isEmpty()) ArrayList(tasks) else {
+        // Preserve exact PID matching. For example, "007" must not match PID 7.
+        val pid = query.toIntOrNull()?.takeIf { it.toString() == query }
+        tasks.filterTo(ArrayList()) { it.name.contains(query, true) || it.pid == pid }
+    }
+    if (cpu) rows.sortWith { a, b -> (b.cpu ?: -1f).compareTo(a.cpu ?: -1f) }
+    else rows.sortWith { a, b -> b.rss.compareTo(a.rss) }
+    return rows
 }
 
 fun withCpu(now: Task, old: Task?, elapsed: Long, hz: Long): Task {
@@ -61,10 +92,18 @@ fun history(old: List<Reading>, next: Reading) =
 
 data class Usage(val pkg: String, val label: String, val duration: Long, val last: Long)
 data class Tile(val label: String, val size: Long)
-fun slices(items: List<Tile>): List<Tile> {
-    val ranked = items.filter { it.size > 0 }.sortedByDescending { it.size }
-    if (ranked.size <= 7) return ranked
-    return ranked.take(7) + Tile("Others", ranked.drop(7).sumOf { it.size })
+// Apps may be ordered by last use. Files are already ranked by size.
+fun slices(items: List<Tile>) = rankedSlices(items.sortedByDescending { it.size })
+
+internal fun rankedSlices(ranked: List<Tile>): List<Tile> {
+    val top = ArrayList<Tile>(8)
+    var rest = 0L
+    for (tile in ranked) {
+        if (tile.size <= 0) break
+        if (top.size < 7) top.add(tile) else rest += tile.size
+    }
+    if (rest > 0) top.add(Tile("Others", rest))
+    return top
 }
 
 fun bytes(n: Long?): String {

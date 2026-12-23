@@ -21,7 +21,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlinx.coroutines.*
 
-private data class Scan(val items: List<Tile>, val partial: Boolean)
+private class Scan(entries: Collection<Tile>, val partial: Boolean) {
+    val items = entries.sortedByDescending { it.size }
+    val total = items.sumOf { it.size }
+    val chart = rankedSlices(items)
+}
 private data class Folder(val id: String, val group: String?)
 
 // Only traverse the user's selected document tree. Never retain a URI permission.
@@ -42,7 +46,7 @@ private suspend fun scan(resolver: ContentResolver, root: Uri): Scan {
         cursor.use {
             while (it.moveToNext()) {
                 currentCoroutineContext().ensureActive()
-                if (visited.size >= 50000) return Scan(sizes.values.toList(), true)
+                if (visited.size >= 50000) return Scan(sizes.values, true)
                 val child = it.getString(0) ?: continue
                 if (!visited.add(child)) continue
                 val directory = it.getString(2) == Document.MIME_TYPE_DIR
@@ -55,7 +59,7 @@ private suspend fun scan(resolver: ContentResolver, root: Uri): Scan {
             }
         }
     }
-    return Scan(sizes.values.toList(), partial)
+    return Scan(sizes.values, partial)
 }
 
 @Composable
@@ -106,8 +110,7 @@ fun Files(app: Zentop) {
             work = scope.launch {
                 try {
                     result = withContext(Dispatchers.IO) {
-                        val scan = scan(app.contentResolver, uri)
-                        scan.copy(items = scan.items.sortedByDescending { it.size })
+                        scan(app.contentResolver, uri)
                     }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { error = true }
@@ -119,7 +122,7 @@ fun Files(app: Zentop) {
         item {
             StorageSummary(disk)
             Choice("Manage storage") { app.open(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
-            Section("FOLDER MAP", result?.let { bytes(it.items.sumOf { tile -> tile.size }) }.orEmpty())
+            Section("FOLDER MAP", result?.let { bytes(it.total) }.orEmpty())
             Hint("Select a folder to compare file sizes, grouped by top-level directory. Up to 50,000 entries per scan.")
             if (work == null) Choice("Choose folder", true) { picker.launch(null) }
             else Choice("Cancel scan") { work?.cancel() }
@@ -127,7 +130,7 @@ fun Files(app: Zentop) {
             result?.let {
                 if (it.partial) Hint("Partial scan · entry limit or missing sizes")
                 if (it.items.isEmpty()) Hint("No visible files.")
-                Breakdown(it.items, ::bytes)
+                Breakdown(it.chart, ::bytes)
             }
         }
         items(result?.items.orEmpty()) { PairRow(it.label, bytes(it.size)) }

@@ -64,4 +64,33 @@ class SamplesTest {
         assertEquals("—", bytes(null))
         assertEquals("—", degrees(null))
     }
+
+    @Test fun alreadyRankedFilesPreserveTiesAndTotals() {
+        for (n in listOf(0, 1, 7, 8, 50000)) {
+            val items = List(n) { Tile("same", (n - it).toLong() / 2) }
+            val chart = rankedSlices(items)
+            assertEquals(items.filter { it.size > 0 }.take(7), chart.take(7))
+            assertEquals(items.sumOf { it.size }, chart.sumOf { it.size })
+            assertTrue(chart.size <= 8)
+        }
+    }
+
+    @Test fun filterAndSortLeaveTheSnapshotIntact() {
+        val a = task.copy(pid = 7, name = "Browser", cpu = 2f)
+        val b = a.copy(pid = 8, name = "Browser Helper", rss = 99999)
+        val rows = listOf(task, a, b)
+        assertEquals(listOf(a, b, task), processRows(rows, "", true))
+        assertEquals(listOf(b, a), processRows(rows, "bRoW", false))
+        assertEquals(listOf(a), processRows(rows, "7", false))
+        assertTrue(processRows(rows, "007", true).isEmpty())
+        assertEquals(listOf(task, a, b), rows)
+    }
+
+    @Test fun statFieldsHandleSignedAndTruncatedValues() {
+        val line = "11 (name ) with spaces) R 1 2 3 4 5 6 7 8 9 10 7 9 13 14 15 16 17 18 52 20 -1"
+        assertEquals(task.copy(name = "name ) with spaces", rss = 0), parseTask(line, 4096))
+        assertNull(parseTask(line.substringBeforeLast(' '), 4096))
+        assertNull(parseTask(line.replace(" 52 ", " 9223372036854775808 "), 4096))
+        assertNull(parseTask(line, 0))
+    }
 }

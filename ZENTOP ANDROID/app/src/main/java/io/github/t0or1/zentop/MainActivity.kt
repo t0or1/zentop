@@ -98,11 +98,15 @@ fun Dashboard(app: Zentop, activity: MainActivity) {
 
 @Composable
 private fun Header(app: Zentop) {
-    val frame by app.frames.collectAsStateWithLifecycle()
-    val row = frame.now
+    val frame = app.frames.collectAsStateWithLifecycle()
+    val cpu by remember { derivedStateOf { frame.value.now.cpu } }
+    val used by remember { derivedStateOf {
+        val row = frame.value.now
+        if (row.ram > 0) row.ram - row.available else null
+    } }
     val p = LocalColors.current
-    if (row.cpu != null) Label("CPU " + percent(row.cpu), color = p.hot, size = 11, bold = true)
-    Label("  RAM " + if (row.ram > 0) bytes(row.ram - row.available) else "—", color = p.accent, size = 11, bold = true)
+    if (cpu != null) Label("CPU " + percent(cpu), color = p.hot, size = 11, bold = true)
+    Label("  RAM " + bytes(used), color = p.accent, size = 11, bold = true)
 }
 
 @Composable
@@ -150,6 +154,10 @@ private fun Credits(app: Zentop, dismiss: () -> Unit) {
 
 @Composable
 private fun Resources(app: Zentop) {
+    LifecycleStartEffect(app) {
+        app.resourcesVisible.value = true
+        onStopOrDispose { app.resourcesVisible.value = false }
+    }
     val interval by app.seconds.collectAsStateWithLifecycle()
     val frame by app.frames.collectAsStateWithLifecycle()
     val r = frame.now

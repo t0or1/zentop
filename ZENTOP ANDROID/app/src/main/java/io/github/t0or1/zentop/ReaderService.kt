@@ -18,10 +18,10 @@ class ReaderService : IReader.Stub() {
     private fun File.value() = runCatching { readText().trim() }.getOrNull()
     private fun String.clean() = replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').take(100)
 
-    override fun sample(listProcesses: Boolean) = buildString {
+    override fun sample(listProcesses: Boolean, readSensors: Boolean) = buildString {
         runCatching { File("/proc/stat").bufferedReader().use { it.readLine() } }
             .getOrNull()?.takeIf { it.startsWith("cpu ") }?.let { appendLine(it) }
-        File("/sys/class/thermal").listFiles()?.filter { it.name.startsWith("thermal_zone") }
+        if (readSensors) File("/sys/class/thermal").listFiles()?.filter { it.name.startsWith("thermal_zone") }
             ?.take(64)?.forEach { dir ->
                 val type = File(dir, "type").value()?.clean() ?: return@forEach
                 val temp = File(dir, "temp").value()?.toIntOrNull() ?: return@forEach
@@ -41,7 +41,7 @@ class ReaderService : IReader.Stub() {
 
 class Advanced(context: Context) : ServiceConnection {
     private val args = Shizuku.UserServiceArgs(ComponentName(context, ReaderService::class.java))
-        .daemon(false).processNameSuffix("monitor").version(1)
+        .daemon(false).processNameSuffix("monitor").version(2)
     val state = MutableStateFlow("OFF")
     val reader = MutableStateFlow<IReader?>(null)
     private var bound = false

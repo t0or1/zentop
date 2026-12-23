@@ -10,10 +10,39 @@ pub(crate) fn start_ticks(pid: i32) -> Option<i64> {
     native::Handle::open(pid, 0)?.ticks()
 }
 
+// Only keep fields consumed by the next sample. The key also includes
+// the creation time, so a recycled PID never inherits another process's data.
+struct Previous {
+    name: Arc<str>,
+    name_key: Arc<str>,
+    user: Arc<str>,
+    started: Arc<str>,
+    // None means Pie skipped affinity. Some(-1) is a real multi-core/unknown result.
+    cpuid: Option<i32>,
+    cputime: f64,
+    read_total: i64,
+    write_total: i64,
+}
+
+impl Previous {
+    fn from_row(row: &ProcessRow, pie: bool) -> Self {
+        Self {
+            name: row.name.clone(),
+            name_key: row.name_key.clone(),
+            user: row.user.clone(),
+            started: row.started.clone(),
+            cpuid: (!pie).then_some(row.cpuid),
+            cputime: row.cputime,
+            read_total: row.read_total,
+            write_total: row.write_total,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ProcessCache {
     buffer: Vec<u64>,
-    previous: HashMap<(i32, i64), ProcessRow>,
+    previous: HashMap<(i32, i64), Previous>,
     last: Option<Instant>,
     day: i32,
     round: u64,
@@ -121,12 +150,10 @@ impl ProcessCache {
                 // mask gives an unambiguous process-level CPU number.
                 let cpuid = if pie {
                     -1
-                } else if let Some(previous) = old
-                    .filter(|r| !r.user.is_empty() && !(self.round + pid as u64).is_multiple_of(10))
-                {
-                    previous.cpuid
                 } else {
-                    native::single_cpu(pid)
+                    old.and_then(|r| r.cpuid)
+                        .filter(|_| !self.round.wrapping_add(pid as u64).is_multiple_of(10))
+                        .unwrap_or_else(|| native::single_cpu(pid))
                 };
                 let create_time = (ticks / 10_000_000 - 11_644_473_600).max(0);
                 let started = old.filter(|_| self.day == day).map_or_else(
@@ -201,10 +228,36 @@ impl ProcessCache {
             offset += step;
         }
         self.previous.clear();
-        self.previous
-            .extend(rows.iter().map(|r| ((r.pid, r.start_ticks), r.clone())));
+        self.previous.extend(
+            rows.iter()
+                .map(|r| ((r.pid, r.start_ticks), Previous::from_row(r, pie))),
+        );
         self.day = day;
         self.round = self.round.wrapping_add(1);
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pie_never_caches_skipped_affinity_as_an_observation() {
+        let mut cache = ProcessCache::new();
+        let pid = std::process::id() as i32;
+        let mut row = cache.refresh().into_iter().find(|r| r.pid == pid).unwrap();
+        let key = (pid, row.start_ticks);
+        assert_eq!(cache.previous[&key].cpuid, Some(row.cpuid));
+        row.cpuid = 3;
+        assert_eq!(Previous::from_row(&row, false).cpuid, Some(3));
+        row.cpuid = -1;
+        assert_eq!(Previous::from_row(&row, false).cpuid, Some(-1));
+        cache.refresh_pie();
+        assert_eq!(cache.previous[&key].cpuid, None);
+        assert!(!cache.previous.contains_key(&(pid, key.1 + 1)));
+        cache.refresh();
+        assert_eq!(cache.previous[&key].cpuid, Some(native::single_cpu(pid)));
+        assert!(size_of::<Previous>() < size_of::<ProcessRow>());
     }
 }

@@ -89,6 +89,35 @@ class DashboardTest {
         Assert.assertTrue(info.services.orEmpty().none { it.name.endsWith(".HudService") })
     }
 
+    @Test fun thermalReadingsFollowResourcesWithoutLosingHistory() {
+        val app = ui.activity.application as Zentop
+        val readings = java.util.concurrent.atomic.AtomicInteger()
+        ui.runOnIdle {
+            app.advanced.reader.value = object : IReader.Stub() {
+                override fun destroy() = Unit
+                override fun sample(listProcesses: Boolean, readSensors: Boolean): String {
+                    if (!readSensors) return ""
+                    readings.incrementAndGet()
+                    return "T\tTest Sensor\t42000\n"
+                }
+            }
+        }
+        fun awaitFrame(test: (Frame) -> Boolean) {
+            ui.waitUntil(10000) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                test(app.frames.value)
+            }
+        }
+        awaitFrame { it.now.sensors["Test Sensor"] == 42f }
+        tab("THEMES")
+        awaitFrame { it.now.sensors.isEmpty() && it.history.any { row -> row.sensors.isNotEmpty() } }
+        Assert.assertFalse(app.resourcesVisible.value)
+        val before = readings.get()
+        tab("RESOURCES")
+        awaitFrame { it.now.sensors["Test Sensor"] == 42f && readings.get() > before }
+        Assert.assertTrue(app.resourcesVisible.value)
+    }
+
     @Test fun processReaderPauseAndDisconnect() {
         val app = ui.activity.application as Zentop
         tab("PROCESSES")
@@ -96,7 +125,7 @@ class DashboardTest {
             app.advanced.state.value = "ON"
             app.advanced.reader.value = object : IReader.Stub() {
                 override fun destroy() = Unit
-                override fun sample(listProcesses: Boolean) = if (listProcesses)
+                override fun sample(listProcesses: Boolean, readSensors: Boolean) = if (listProcesses)
                     "P\t321\t90\tExample\tS\t8388608\t19\n" else ""
             }
         }

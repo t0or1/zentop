@@ -45,17 +45,53 @@ fn adapters() -> Option<Adapters> {
     }
     Some(result)
 }
-fn memory(query: &Query) -> HashMap<String, ProcessGpuMemory> {
-    let mut map = HashMap::<String, ProcessGpuMemory>::new();
+// PDH returns pid_<decimal>_luid_... in UTF-16. The adapter suffix can
+// be much longer than the identifier and is irrelevant to per-process totals.
+pub(crate) fn process_id(name: &[u16]) -> Option<i32> {
+    let (prefix, rest) = name.split_at_checked(4)?;
+    if !prefix
+        .iter()
+        .zip(b"pid_")
+        .all(|(&ch, expected)| ch <= 0x7f && (ch as u8).eq_ignore_ascii_case(expected))
+    {
+        return None;
+    }
+    let digits = rest.split(|&ch| ch == u16::from(b'_')).next()?;
+    if digits.is_empty() {
+        return None;
+    }
+    // Preserve signed parsing for unusual instance names.
+    if digits[0] == u16::from(b'+') || digits[0] == u16::from(b'-') {
+        return String::from_utf16_lossy(digits).parse().ok();
+    }
+    digits.iter().try_fold(0i32, |pid, &ch| {
+        let digit = ch.checked_sub(u16::from(b'0'))?;
+        if digit > 9 {
+            return None;
+        }
+        pid.checked_mul(10)?.checked_add(i32::from(digit))
+    })
+}
+
+fn add_usage(row: &mut ProcessGpuMemory, counter: usize, bytes: u64) {
+    let slot = if counter == 0 {
+        &mut row.vram
+    } else {
+        &mut row.shared
+    };
+    *slot = Some(slot.unwrap_or(0).saturating_add(bytes));
+}
+
+fn memory<K: Eq + std::hash::Hash>(
+    query: &Query,
+    key: impl Fn(&[u16]) -> Option<K>,
+) -> HashMap<K, ProcessGpuMemory> {
+    let mut map = HashMap::new();
     for i in 0..2 {
-        query.values(i, |name, n| {
-            let row = map.entry(name.to_ascii_lowercase()).or_default();
-            let slot = if i == 0 {
-                &mut row.vram
-            } else {
-                &mut row.shared
-            };
-            *slot = Some(slot.unwrap_or(0).saturating_add(n as u64));
+        query.wide_values(i, |name, n| {
+            if let Some(id) = key(name) {
+                add_usage(map.entry(id).or_default(), i, n as u64);
+            }
         });
     }
     map
@@ -94,7 +130,15 @@ impl GpuMemorySampler {
             ])
         });
         let ok = q.collect();
-        let stats = if ok { memory(q) } else { HashMap::new() };
+        let stats = if ok {
+            memory(q, |name| {
+                let mut id = String::from_utf16_lossy(name);
+                id.make_ascii_lowercase();
+                Some(id)
+            })
+        } else {
+            HashMap::new()
+        };
         // Adapter names, LUIDs and capacities are stable between hot-plug events.
         if self.detected.is_none_or(|t| t.elapsed().as_secs() >= 15) {
             self.adapters = adapters();
@@ -145,23 +189,7 @@ impl GpuMemorySampler {
         if !q.collect() {
             return;
         }
-        let mut map = HashMap::<i32, ProcessGpuMemory>::new();
-        for (key, data) in memory(q) {
-            let Some(pid) = key
-                .strip_prefix("pid_")
-                .and_then(|s| s.split('_').next()?.parse().ok())
-            else {
-                continue;
-            };
-            let row = map.entry(pid).or_default();
-            let add = |slot: &mut Option<u64>, n: Option<u64>| {
-                if let Some(n) = n {
-                    *slot = Some(slot.unwrap_or(0).saturating_add(n));
-                }
-            };
-            add(&mut row.vram, data.vram);
-            add(&mut row.shared, data.shared);
-        }
+        let mut map = memory(q, process_id);
         for row in rows {
             row.gpu_memory = map.remove(&row.pid).unwrap_or_default();
         }
@@ -171,6 +199,53 @@ impl GpuMemorySampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parses_only_the_instance_pid() {
+        let parse = |s: &str| process_id(&s.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(parse("PID_0042_luid_0x0000_phys_0"), Some(42));
+        assert_eq!(parse("pid_0"), Some(0));
+        assert_eq!(parse("pid_2147483647_x"), Some(i32::MAX));
+        assert_eq!(parse("pid_+42"), Some(42));
+        for bad in [
+            "",
+            "pi",
+            "pid",
+            "pid_",
+            "pid__0",
+            "_Total",
+            "pid_42z_1",
+            "pid_2147483648",
+            "pid_３",
+        ] {
+            assert_eq!(parse(bad), None);
+        }
+        let mut name: Vec<u16> = "pid_17_".encode_utf16().collect();
+        name.push(0xd800);
+        assert_eq!(process_id(&name), Some(17));
+    }
+    #[test]
+    fn aggregates_adapters_without_inventing_missing_values() {
+        let mut row = ProcessGpuMemory::default();
+        add_usage(&mut row, 1, 0);
+        assert_eq!(
+            row,
+            ProcessGpuMemory {
+                vram: None,
+                shared: Some(0)
+            }
+        );
+        add_usage(&mut row, 0, 42);
+        add_usage(&mut row, 0, 21);
+        add_usage(&mut row, 1, u64::MAX);
+        add_usage(&mut row, 1, 1);
+        assert_eq!(
+            row,
+            ProcessGpuMemory {
+                vram: Some(63),
+                shared: Some(u64::MAX)
+            }
+        );
+    }
     #[test]
     fn do_not_reintroduce_software_or_orphan_counters() {
         let physical = BTreeMap::from([("radeon".into(), ("Radeon".into(), 8, 12))]);
