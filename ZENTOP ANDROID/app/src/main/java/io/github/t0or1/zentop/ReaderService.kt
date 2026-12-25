@@ -28,10 +28,12 @@ class ReaderService : IReader.Stub() {
                 if (temp in 1000..150000) appendLine("T\t$type\t$temp")
             }
         if (!listProcesses) return@buildString
+        val buffer = ByteArray(1024)
         for (dir in File("/proc").listFiles().orEmpty()) {
             if (dir.name.toIntOrNull() == null) continue
             if (length > 160000) { appendLine("!"); break }
-            val p = parseTask(File(dir, "stat").value() ?: continue, page) ?: continue
+            val stat = runCatching { File(dir, "stat").readStat(buffer) }.getOrNull() ?: continue
+            val p = parseTask(stat, page) ?: continue
             appendLine("P\t"+p.pid+"\t"+p.start+"\t"+p.name.clean()+"\t"+p.state+"\t"+p.rss+"\t"+p.ticks)
         }
     }
@@ -91,4 +93,17 @@ class Advanced(context: Context) : ServiceConnection {
         Shizuku.removeBinderDeadListener(death)
         if (unbind) runCatching { Shizuku.unbindUserService(args, this, true) }
     }
+}
+
+// procfs reports zero file sizes and may return short reads. Reuse one buffer per sample.
+internal fun File.readStat(buffer: ByteArray): String = inputStream().use { input ->
+    var used = 0
+    while (used < buffer.size) {
+        val count = input.read(buffer, used, buffer.size - used)
+        if (count < 0) return@use String(buffer, 0, used, Charsets.UTF_8).trim()
+        if (count == 0) break
+        used += count
+    }
+    // Keep the same handle and decode once, even if a UTF-8 character crosses the boundary.
+    (buffer.copyOf(used) + input.readBytes()).toString(Charsets.UTF_8).trim()
 }

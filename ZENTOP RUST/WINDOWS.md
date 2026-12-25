@@ -6,7 +6,7 @@
 - **ZENTOP-Setup-x64.msi** — Instalá la aplicación para todos los usuarios en Program Files y abrila desde Inicio. Windows puede solicitar permisos de administrador. Podés desinstalarla desde Configuración → Aplicaciones.
 - **ZIP** — Extraé todo el archivo y ejecutá `ZENTOP\zentop.exe`. Conservá las DLL y subcarpetas junto al ejecutable.
 
-Las tres opciones incluyen GTK y no requieren instalar Rust. Los paquetes de Windows todavía no tienen firma digital. La versión 0.101.2 optimiza la memoria de GPU por proceso y la lectura de sensores del HUD. La disponibilidad de sensores depende del hardware y del controlador.
+Las tres opciones incluyen GTK y no requieren instalar Rust. Los paquetes de Windows todavía no tienen firma digital. La versión 0.101.4 reduce las asignaciones temporales al consultar la actividad de la GPU y mantiene los doce temas de escritorio. La disponibilidad de sensores depende del hardware y del controlador.
 
 Esta compilación experimental se preparó para pruebas con Wine 9. Usa los tiempos de CPU del sistema en lugar de enumerar contadores PDH al iniciar. Lee los registros de procesos aunque no estén alineados y usa FreeType para las fuentes. No hay mediciones inventadas ni controladores simulados incluidos.
 

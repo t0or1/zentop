@@ -117,6 +117,39 @@ fn device_list(adapters: Option<&Adapters>, stats: &HashMap<String, ProcessGpuMe
             .collect()
     })
 }
+
+fn engine_usage(engines: &mut HashMap<String, f64>, raw: &[u16], value: f64) {
+    // PDH keys are normally short ASCII strings. Borrow the scratch key for hits.
+    const MARKER: [u16; 6] = [
+        b'_' as u16,
+        b'l' as u16,
+        b'u' as u16,
+        b'i' as u16,
+        b'd' as u16,
+        b'_' as u16,
+    ];
+    let Some(pos) = raw.windows(MARKER.len()).position(|s| s == MARKER) else {
+        return;
+    };
+    let tail = &raw[pos + 1..];
+    let mut bytes = [0u8; 128];
+    if tail.len() <= bytes.len() && tail.iter().all(|&c| c < 128) {
+        for (dst, &c) in bytes.iter_mut().zip(tail) {
+            *dst = (c as u8).to_ascii_lowercase();
+        }
+        let key = std::str::from_utf8(&bytes[..tail.len()]).unwrap();
+        if let Some(total) = engines.get_mut(key) {
+            *total += value;
+        } else {
+            engines.insert(key.to_owned(), value);
+        }
+    } else {
+        let mut key = String::from_utf16_lossy(tail);
+        key.make_ascii_lowercase();
+        *engines.entry(key).or_default() += value;
+    }
+}
+
 impl GpuMemorySampler {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -147,13 +180,7 @@ impl GpuMemorySampler {
         let list = device_list(self.adapters.as_ref(), &stats);
         let mut engines = HashMap::<String, f64>::new();
         if ok {
-            q.values(2, |key, value| {
-                if let Some((_, suffix)) = key.split_once("_luid_") {
-                    *engines
-                        .entry(format!("luid_{suffix}").to_ascii_lowercase())
-                        .or_default() += value;
-                }
-            });
+            q.wide_values(2, |key, value| engine_usage(&mut engines, key, value));
         }
         list.into_iter()
             .map(|(id, (name, dedicated, shared))| {
@@ -199,6 +226,34 @@ impl GpuMemorySampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn engine_aggregation_matches_utf16_decoding_and_keeps_distinct_engines() {
+        let mut actual = HashMap::new();
+        let mut expected = HashMap::<String, f64>::new();
+        let mut names: Vec<Vec<u16>> = [
+            "pid_1_luid_0xAB_phys_0_eng_0",
+            "pid_2_luid_0xab_phys_0_eng_0",
+            "pid_2_luid_0xab_phys_0_eng_1",
+            "pid_3_luid_é_phys_1_eng_0",
+            "_Total",
+            &format!("pid_4_luid_{}", "x".repeat(180)),
+        ]
+        .into_iter()
+        .map(|s| s.encode_utf16().collect())
+        .collect();
+        names[3].push(0xd800);
+        for raw in names {
+            engine_usage(&mut actual, &raw, 1.5);
+            if let Some((_, suffix)) = String::from_utf16_lossy(&raw).split_once("_luid_") {
+                *expected
+                    .entry(format!("luid_{suffix}").to_ascii_lowercase())
+                    .or_default() += 1.5;
+            }
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(actual["luid_0xab_phys_0_eng_0"], 3.0);
+    }
+
     #[test]
     fn parses_only_the_instance_pid() {
         let parse = |s: &str| process_id(&s.encode_utf16().collect::<Vec<_>>());

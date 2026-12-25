@@ -3,10 +3,14 @@ use crate::{
     gpu_memory::ProcessGpuMemory,
     process_scan::{ProcessRow, start_ticks_at},
 };
+use rustix::fs::{Mode, OFlags, RawDir, open, readlinkat_raw};
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs::{self, File},
     io::Read,
+    mem::MaybeUninit,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -177,12 +181,40 @@ impl DrmMemory {
 fn discover_candidate(proc_root: &Path, pid: i32, expected: Option<i64>) -> Option<Candidate> {
     let base = proc_root.join(pid.to_string());
     let mut fds = Vec::new();
-    for entry in fs::read_dir(base.join("fd")).ok()?.flatten() {
-        let fd = entry.path();
-        if let Ok(target) = fs::read_link(&fd)
-            && drm_node(&target).is_some()
-        {
-            fds.push((fd, base.join("fdinfo").join(entry.file_name())));
+    let folder = base.join("fd");
+    let dir = open(
+        &folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut block = [MaybeUninit::uninit(); 8192];
+    let mut entries = RawDir::new(&dir, &mut block);
+    let mut link = [0u8; 256];
+    while let Some(entry) = entries.next() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => break,
+        };
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let Ok(n) = readlinkat_raw(&dir, name, &mut link[..]) else {
+            continue;
+        };
+        let item = OsStr::from_bytes(name.to_bytes());
+        // A full buffer may be truncated. Recheck on the same directory handle.
+        let is_drm = if n == link.len() {
+            rustix::fs::readlinkat(&dir, name, Vec::new())
+                .ok()
+                .is_some_and(|s| drm_node(Path::new(OsStr::from_bytes(s.as_bytes()))).is_some())
+        } else {
+            drm_node(Path::new(OsStr::from_bytes(&link[..n]))).is_some()
+        };
+        if is_drm {
+            fds.push((folder.join(item), base.join("fdinfo").join(item)));
         }
     }
     if fds.is_empty() {
@@ -560,6 +592,27 @@ mod tests {
         let live = cache.refresh();
         assert_eq!(live[0].start_ticks, 200);
         assert!(reader.sample_processes(&live)["0000:00:02.0"].contains_key(&10));
+    }
+
+    #[test]
+    fn discovery_rechecks_full_buffers_and_keeps_only_drm_descriptors() {
+        let root = tempfile::tempdir().unwrap();
+        let base = process(root.path(), 10, 100);
+        let long = format!("/dev/dri/card{}", "1".repeat(300));
+        fd(&base, 3, &format!("{long}x"), "");
+        fd(&base, 4, "socket:[42]", "");
+        fd(&base, 5, &long, "");
+        fd(&base, 6, "/dev/dri/renderD128 (deleted)", "");
+        let mut found = discover_candidate(root.path(), 10, Some(100)).unwrap().fds;
+        found.sort();
+        assert_eq!(
+            found,
+            [5, 6].map(|n| (
+                base.join(format!("fd/{n}")),
+                base.join(format!("fdinfo/{n}"))
+            ))
+        );
+        assert!(discover_candidate(root.path(), 10, Some(101)).is_none());
     }
 
     fn process(root: &Path, pid: i32, ticks: i64) -> PathBuf {

@@ -1,5 +1,6 @@
 package io.github.t0or1.zentop
 
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -92,5 +93,34 @@ class SamplesTest {
         assertNull(parseTask(line.substringBeforeLast(' '), 4096))
         assertNull(parseTask(line.replace(" 52 ", " 9223372036854775808 "), 4096))
         assertNull(parseTask(line, 0))
+    }
+
+    @Test fun statBufferHandlesShortReadsAndUtf8Boundaries() {
+        val file = File.createTempFile("proc", ".stat")
+        val buffer = ByteArray(1024)
+        try {
+            for (length in listOf(0, 1023, 1024, 1025, 8193, 2)) {
+                val text = "a".repeat(length) + "β task) S 1 2 3\n"
+                file.writeText(text)
+                assertEquals(text.trim(), file.readStat(buffer))
+            }
+            file.writeBytes(byteArrayOf())
+            assertEquals("", file.readStat(buffer))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun historyPreservesCutoffAndDoesNotMutatePreviousFrames() {
+        for (size in listOf(0, 1, 59, 60, 80)) {
+            val old = List(size) { Reading(it * 500L) }
+            val snapshot = old.toList()
+            for (at in listOf(59_999L, 60_000L, 60_001L, 130_000L)) {
+                val next = Reading(at)
+                val expected = old.dropWhile { at - it.at >= 60_000 }.takeLast(59) + next
+                assertEquals(expected, history(old, next))
+                assertEquals(snapshot, old)
+            }
+        }
     }
 }

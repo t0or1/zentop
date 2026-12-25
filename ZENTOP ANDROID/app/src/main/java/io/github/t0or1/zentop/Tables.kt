@@ -110,7 +110,10 @@ fun Apps(app: Zentop) {
         }
         LazyColumn(Modifier.weight(1f)) {
             item {
-                val chart = remember(rows) { slices(rows.map { Tile(it.label, it.duration) }) }
+                val chart = remember(rows, recent) {
+                    val tiles = rows.map { Tile(it.label, it.duration) }
+                    if (recent) slices(tiles) else rankedSlices(tiles)
+                }
                 Breakdown(chart, ::duration)
             }
             if (rows.isEmpty()) item { Hint(if (data == null) "Loading…" else "No usage data for this selection.") }

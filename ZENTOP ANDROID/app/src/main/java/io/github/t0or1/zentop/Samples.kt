@@ -87,8 +87,15 @@ fun share(now: CpuTicks?, old: CpuTicks?): Float? {
     return if (used in 0..(now.total - old.total)) used * 100f / (now.total - old.total) else null
 }
 
-fun history(old: List<Reading>, next: Reading) =
-    old.dropWhile { next.at - it.at >= 60_000 }.takeLast(59) + next
+fun history(old: List<Reading>, next: Reading): List<Reading> {
+    var first = 0
+    while (first < old.size && next.at - old[first].at >= 60_000) first++
+    first = maxOf(first, old.size - 59)
+    val rows = ArrayList<Reading>(old.size - first + 1)
+    while (first < old.size) rows.add(old[first++])
+    rows.add(next)
+    return rows
+}
 
 data class Usage(val pkg: String, val label: String, val duration: Long, val last: Long)
 data class Tile(val label: String, val size: Long)

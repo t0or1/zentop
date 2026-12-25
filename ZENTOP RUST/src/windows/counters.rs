@@ -46,9 +46,6 @@ impl Query {
         }
         Some(unsafe { v.Anonymous.doubleValue })
     }
-    pub fn values(&self, i: usize, visit: impl FnMut(&str, f64)) {
-        self.formatted(i, PDH_FMT_DOUBLE, visit);
-    }
     pub fn performance(&self, mut visit: impl FnMut(usize, f64)) {
         const PDH_FMT_NOCAP100: u32 = 0x8000;
         self.formatted(0, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, |key, pct| {
