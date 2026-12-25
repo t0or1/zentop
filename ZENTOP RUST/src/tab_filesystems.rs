@@ -71,14 +71,15 @@ impl FilesystemsTab {
         cache: ScanCache,
     ) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        ui::margins(&root, 20, 20, 16, 20);
+        ui::margins(&root, 12, 12, 12, 12);
         let (store, view) = partition_table(&root, &ctx);
         let heading = ui::section_label("DISK USAGE BREAKDOWN");
-        heading.set_margin_top(14);
+        heading.set_margin_start(12);
         root.pack_start(&heading, false, false, 0);
 
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let analyze = ui::text_button("ANALYZE SELECTED DISK");
+        bar.style_context().add_class("zt-toolbar");
         bar.pack_start(&analyze, false, false, 0);
         let cancel = ui::text_button("CANCEL");
         cancel.set_no_show_all(true);
@@ -94,6 +95,7 @@ impl FilesystemsTab {
         root.pack_start(&bar, false, false, 4);
 
         let charts = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        charts.style_context().add_class("zt-island");
         charts.set_vexpand(true);
         let treemap = TreemapGraph::new(ctx.theme.clone());
         treemap.widget().set_vexpand(true);
@@ -232,6 +234,7 @@ fn partition_table(root: &gtk::Box, ctx: &AppContext) -> (gtk::ListStore, gtk::T
     percent.set_min_width(160);
     view.append_column(&percent);
     let scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    scroll.style_context().add_class("zt-table");
     scroll.set_size_request(-1, 170);
     scroll.add(&view);
     root.pack_start(&scroll, false, false, 0);

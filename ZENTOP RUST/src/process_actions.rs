@@ -93,8 +93,7 @@ impl ProcessActions {
         let pin_label = if row.pinned { "Unpin" } else { "Pin to Top" };
         let name = row.name.clone();
         self.add_item(&menu, pin_label, move |this| {
-            this.ctx.process_config.borrow_mut().toggle_pin(&name);
-            (this.changed)();
+            this.edit_preference(|config| config.toggle_pin(&name));
         });
         menu.append(&gtk::SeparatorMenuItem::new());
         self.add_item(&menu, "End Process", move |this| {
@@ -129,8 +128,7 @@ impl ProcessActions {
         {
             let name = row.name.clone();
             self.add_item(&menu, "Remove Highlight", move |this| {
-                this.ctx.process_config.borrow_mut().remove_highlight(&name);
-                (this.changed)();
+                this.edit_preference(|config| config.remove_highlight(&name));
             });
         }
         menu.append(&gtk::SeparatorMenuItem::new());
@@ -425,6 +423,20 @@ impl ProcessActions {
         }
     }
 
+    fn edit_preference(
+        &self,
+        edit: impl FnOnce(&mut crate::config::ProcessConfig) -> std::io::Result<()>,
+    ) {
+        // Release the mutable borrow before refreshing or entering a modal GTK loop.
+        let result = edit(&mut self.ctx.process_config.borrow_mut());
+        match result {
+            Ok(()) => (self.changed)(),
+            Err(error) => self
+                .ctx
+                .show_error(&format!("Could not save process preferences.\n\n{error}")),
+        }
+    }
+
     fn highlight_dialog(&self, name: &str) {
         let parent = self.ctx.window();
         let dialog =
@@ -446,11 +458,8 @@ impl ProcessActions {
                 (color.green() * 255.0).round() as u8,
                 (color.blue() * 255.0).round() as u8
             );
-            self.ctx
-                .process_config
-                .borrow_mut()
-                .set_highlight(name, &hex);
-            (self.changed)();
+            dialog.hide();
+            self.edit_preference(|config| config.set_highlight(name, &hex));
         }
         // SAFETY: the dialog is no longer used after destruction.
         unsafe { dialog.destroy() };

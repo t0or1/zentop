@@ -119,7 +119,7 @@ impl ZentopWindow {
         let (saved_id, saved_upgraded) = config.appearance();
         let css = gtk::CssProvider::new();
         let (id, upgraded) = startup_theme(&css, &saved_id, saved_upgraded);
-        ctx.theme.borrow_mut().upgraded = upgraded;
+        ctx.set_upgraded(upgraded);
         let screen = gdk::Screen::default().expect("GTK application has a display");
         gtk::StyleContext::add_provider_for_screen(
             &screen,
@@ -135,7 +135,8 @@ impl ZentopWindow {
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             header.style_context().add_class("zt-header");
             let title = credits::logo();
-            title.set_margin_end(28);
+            title.set_margin_end(16);
+            ui::margins(&header, 12, 12, 12, 0);
             header.pack_start(&title, false, false, 0);
             let stack = gtk::Stack::new();
             ctx.add_stack(&stack);
@@ -186,6 +187,7 @@ impl ZentopWindow {
                 stack.add_titled(&placeholder, page.name(), title);
             }
             switcher.set_homogeneous(false);
+            crate::navigation::attach(&switcher, &ctx);
             root.pack_start(&stack, true, true, 0);
             let target = weak.clone();
             let compact = compact::Compact::new(&ctx, &root, header, move || {
@@ -544,18 +546,19 @@ impl WindowState {
             return;
         }
         let css = gtk::CssProvider::new();
-        if let Err(error) = load_theme(&css, id, upgraded) {
+        let change = load_theme(&css, id, upgraded)
+            .map_err(|error| format!("Could not load theme {}: {error}", theme_file(id, upgraded).display()))
+            .and_then(|()| self.config.set_appearance(id, upgraded)
+                .map_err(|error| format!("Could not save the theme. Your previous theme is still selected.\n\n{error}")));
+        if let Err(message) = change {
             if let Some(themes) = self.themes.get() {
                 themes.restore_selection(&self.theme_id.borrow(), was_upgraded);
             }
-            let path = theme_file(id, upgraded);
-            self.ctx
-                .show_error(&format!("Could not load theme {}: {error}", path.display()));
+            self.ctx.show_error(&message);
             return;
         }
-        self.ctx.theme.borrow_mut().upgraded = upgraded;
+        self.ctx.set_upgraded(upgraded);
         self.theme_id.replace(id.to_owned());
-        self.config.set_appearance(id, upgraded);
         let old = self.css.replace(css.clone());
         gtk::StyleContext::add_provider_for_screen(
             &self.screen,
@@ -563,7 +566,6 @@ impl WindowState {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         gtk::StyleContext::remove_provider_for_screen(&self.screen, &old);
-        self.ctx.apply_motion_all();
         if was_upgraded != upgraded {
             self.redraw_tabs();
         }
@@ -623,7 +625,11 @@ impl Drop for WindowState {
 
 fn header_stat(header: &gtk::Box, key: &str, ctx: &AppContext) -> gtk::Label {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    row.set_margin_start(20);
+    row.set_margin_start(8);
+    row.style_context().add_class("zt-meter");
+    if key == "MEM" {
+        row.style_context().add_class("zt-memory");
+    }
     row.pack_start(&ui::label(key, "zt-stat-key", 0.0), false, false, 0);
     let value = ui::label("-", "zt-stat-value", 0.0);
     value.set_attributes(Some(&ctx.tnum));

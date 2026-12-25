@@ -16,6 +16,8 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
     let app = gtk::Application::new(None, gio::ApplicationFlags::NON_UNIQUE);
     app.register(None::<&gio::Cancellable>).unwrap();
 
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(true);
     let fixture = tempfile::tempdir().unwrap();
     let config_path = fixture.path().join("app_config.json");
     fs::write(
@@ -32,6 +34,7 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
     let stack = root.children()[1].clone().downcast::<gtk::Stack>().unwrap();
     assert_eq!(stack.visible_child_name().as_deref(), Some("processes"));
     assert_eq!(stack.transition_type(), gtk::StackTransitionType::None);
+    assert!(!settings.is_gtk_enable_animations());
 
     let processes = stack
         .child_by_name("processes")
@@ -71,6 +74,27 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
 
     let children = root.children();
     let header = children[0].downcast_ref::<gtk::Box>().unwrap();
+    assert!(header.style_context().has_class("zt-header"));
+    assert!(toolbar.style_context().has_class("zt-toolbar"));
+    assert!(scroller.style_context().has_class("zt-table"));
+    let tabs = header
+        .children()
+        .into_iter()
+        .find_map(|child| child.downcast::<gtk::StackSwitcher>().ok())
+        .unwrap();
+    assert!(
+        tabs.children()
+            .iter()
+            .all(|child| child.can_focus() && !child.gets_focus_on_click())
+    );
+    assert_eq!(
+        header
+            .children()
+            .iter()
+            .filter(|c| c.style_context().has_class("zt-meter"))
+            .count(),
+        2
+    );
     for name in ["HUD", "COMPACT"] {
         let button = header
             .children()
@@ -186,39 +210,58 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
         .downcast::<gtk::Stack>()
         .unwrap();
     themes.set_visible_child_name("upgraded");
-    let page = themes
-        .child_by_name("upgraded")
-        .and_downcast::<gtk::Box>()
-        .unwrap();
-    let categories = page.children()[2].clone().downcast::<gtk::Stack>().unwrap();
-    assert_eq!(categories.visible_child_name().as_deref(), Some("dark"));
-    let dark = categories
-        .child_by_name("dark")
-        .and_downcast::<gtk::Box>()
-        .unwrap();
-    let row = dark.children()[1]
-        .downcast_ref::<gtk::EventBox>()
-        .unwrap()
-        .child()
-        .and_downcast::<gtk::Box>()
-        .unwrap();
-    row.children()[0]
-        .downcast_ref::<gtk::RadioButton>()
-        .unwrap()
-        .set_active(true);
+    // Browsing the other mode must not change the active rendering policy.
+    assert!(!settings.is_gtk_enable_animations());
+    let select_eva01 = |mode: &str| {
+        let page = themes
+            .child_by_name(mode)
+            .and_downcast::<gtk::Box>()
+            .unwrap();
+        let categories = page.children()[2].clone().downcast::<gtk::Stack>().unwrap();
+        assert_eq!(categories.visible_child_name().as_deref(), Some("dark"));
+        let dark = categories
+            .child_by_name("dark")
+            .and_downcast::<gtk::ScrolledWindow>()
+            .unwrap()
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .unwrap()
+            .child()
+            .and_downcast::<gtk::Box>()
+            .unwrap();
+        let row = dark.children()[1]
+            .downcast_ref::<gtk::EventBox>()
+            .unwrap()
+            .child()
+            .and_downcast::<gtk::Box>()
+            .unwrap();
+        row.children()[0]
+            .downcast_ref::<gtk::RadioButton>()
+            .unwrap()
+            .set_active(true);
+    };
+    select_eva01("upgraded");
     assert_eq!(stack.transition_type(), gtk::StackTransitionType::Crossfade);
-    assert_eq!(stack.transition_duration(), 160);
+    assert!(settings.is_gtk_enable_animations());
+    assert_eq!(stack.transition_duration(), 280);
     assert_eq!(
         themes.transition_type(),
         gtk::StackTransitionType::SlideLeftRight
     );
-    assert_eq!(themes.transition_duration(), 220);
+    assert_eq!(themes.transition_duration(), 320);
     check_credits(header);
     let persisted: serde_json::Value =
         serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
     assert_eq!(persisted["theme"], THEMES[1].id);
     assert_eq!(persisted["theme_style"], "upgraded");
     assert_eq!(persisted["keep"]["nested"], "value");
+
+    themes.set_visible_child_name("performance");
+    assert!(settings.is_gtk_enable_animations());
+    select_eva01("performance");
+    assert!(!settings.is_gtk_enable_animations());
+    assert_eq!(stack.transition_type(), gtk::StackTransitionType::None);
+    assert_eq!(themes.transition_type(), gtk::StackTransitionType::None);
 
     // SAFETY: the test doesn't use the window after destroying it.
     unsafe { widget.destroy() };

@@ -14,7 +14,7 @@ native desktop — GTK3 on Linux (not one of web/ios/android/adaptive; recorded 
 A native Linux system monitor that matches GNOME System Monitor's functionality, adds power-user process controls, and looks far better — while using no more CPU than the stock monitor. Success: it can stay open all day without costing frame time, and the repo screenshots make people want to install it.
 
 ## Positioning
-Not a terminal monitor (htop/btop) and not a stock GTK app: native GTK, deep process control (pin, highlight, affinity, priority), a WizTree-style disk breakdown, and swappable themes with real identities — including Evangelion unit themes.
+Not a terminal monitor (htop/btop) and not a stock GTK app: native GTK, deep process control (pin, highlight, affinity, priority), a WizTree-style disk breakdown, and twelve desktop palettes with two rendering modes.
 
 ## Operating Context
 - Tabs: Processes (flat/tree table, sortable, filter, search, pause), Resources (General measurements: per-core CPU and CPU/memory/swap/network graphs; Power consumption; Temperatures), Pie Graph (top consumers), File Systems (partition table + treemap/pie disk breakdown), Themes (live switcher).
@@ -23,13 +23,13 @@ Not a terminal monitor (htop/btop) and not a stock GTK app: native GTK, deep pro
 - A native Rust and GTK3 implementation (`ZENTOP RUST/src/`) reads `/proc` and `/sys` directly.
 
 ## Capabilities and Constraints
-- Performance is a hard constraint: GTK3 CSS must stay cheap to render (no transitions, shadows or gradients that add redraw cost); refresh paths already optimized and must not regress.
+- Performance is a hard constraint: keep Performance flat and limit Upgraded motion to finite transitions. Keep the existing refresh paths.
 - UI copy is English.
 - The catalog in `ZENTOP RUST/src/theme.rs` maps themes to their Performance and Upgraded GTK3 stylesheets under `themes/`.
 
 ## Brand Commitments
 - Name: zentop.
-- Six themes each use a ground and two accents. Default pairs violet with mint, EVA-01 pairs orchid with lime, MAGI pairs amber with copper, EVA-00 pairs tangerine with ice blue, EVA-02 pairs coral with gold, and Pastel Pink pairs raspberry with violet.
+- Eight dark and four light themes each use a ground and two accents. See [DESIGN.md](DESIGN.md) for palette values and saved IDs.
 
 ## Evidence on Hand
 - Original Penpot mockup (tall condensed uppercase type, pill tabs, dense data table).

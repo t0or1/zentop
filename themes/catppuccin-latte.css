@@ -1,0 +1,10 @@
+/* Catppuccin Latte */
+@define-color zt_bg #EFF1F5;
+@define-color zt_accent #7026BE;
+@define-color zt_signal #006569;
+@define-color zt_ink mix(@zt_signal, black, 0.86);
+@define-color zt_panel mix(@zt_bg, white, 0.80);
+@define-color zt_selected mix(@zt_bg, @zt_accent, 0.66);
+@define-color zt_shadow alpha(@zt_ink, 0.10);
+
+@import url("common/performance.css");

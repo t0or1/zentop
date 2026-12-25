@@ -1,13 +1,26 @@
 @import url("selection.css");
 
 /* Derive all surfaces and text from the active palette. */
-@define-color zt_surface mix(@zt_bg, @zt_ink, 0.065);
-@define-color zt_raised mix(@zt_bg, @zt_ink, 0.09);
-@define-color zt_rule mix(@zt_bg, @zt_ink, 0.16);
-@define-color zt_strong mix(@zt_bg, @zt_ink, 0.54);
-@define-color zt_dim mix(@zt_bg, @zt_ink, 0.74);
-@define-color zt_graph mix(@zt_bg, @zt_ink, 0.028);
-@define-color zt_grid mix(@zt_bg, @zt_ink, 0.115);
+@define-color zt_strip @zt_panel;
+@define-color zt_surface mix(@zt_bg, @zt_ink, 0.09);
+@define-color zt_raised mix(@zt_bg, @zt_ink, 0.12);
+@define-color zt_rule mix(@zt_bg, @zt_ink, 0.155);
+@define-color zt_strong mix(@zt_bg, @zt_ink, 0.56);
+@define-color zt_dim mix(@zt_bg, @zt_ink, 0.77);
+@define-color zt_idle mix(@zt_bg, @zt_ink, 0.66);
+@define-color zt_graph mix(@zt_panel, @zt_bg, 0.52);
+@define-color zt_grid mix(@zt_graph, @zt_ink, 0.10);
+@define-color zt_tint mix(@zt_panel, @zt_accent, 0.12);
+
+/* Rounded surfaces are drawn once per group, never once per table cell. */
+.zt-island, .zt-header, .zt-toolbar, .zt-theme-row, .zt-table {
+    background-color: @zt_panel;
+    border: 1px solid alpha(@zt_ink, 0.075);
+    border-radius: 16px;
+}
+.zt-island { padding: 12px 16px; }
+.zt-toolbar { padding: 8px; }
+scrolledwindow.zt-table { background-color: @zt_panel; padding: 8px; }
 
 /* Keep Performance flat and still. */
 button, entry, combobox button, menuitem, checkbutton check, radiobutton radio,
@@ -31,64 +44,55 @@ window {
 }
 *:selected, selection { background-color: @zt_selected; color: @zt_ink; }
 
-/* ---- header strip: wordmark, tabs, live figures ---- */
-.zt-header {
-    background-color: @zt_strip;
-    border-bottom: 1px solid @zt_rule;
-    padding: 0 20px;
-}
+/* Navigation and live status */
+.zt-header { padding: 8px 12px 8px 16px; }
 button.title-label {
     background: transparent;
     border: none;
-    box-shadow: none;
     padding: 0;
     min-width: 0;
     min-height: 0;
-}
-.title-label {
     color: @zt_ink;
     font-weight: 800;
-    font-size: 14px;
-    letter-spacing: 3px;
+    font-size: 15px;
+    letter-spacing: 2px;
 }
-stackswitcher.pill-switcher button {
-    background-color: transparent;
+stackswitcher.zt-subtabs {
+    background-color: @zt_panel;
+    border: 1px solid alpha(@zt_ink, 0.08);
+    border-radius: 24px;
+    padding: 4px;
+}
+stackswitcher.pill-switcher button, stackswitcher.zt-subtabs button {
+    background: transparent;
     color: @zt_dim;
-    font-weight: 600;
     font-size: 12px;
-    letter-spacing: 1px;
-    border: none;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
-    padding: 15px 14px 13px 14px;
-    margin: 0;
-    min-height: 0;
-    min-width: 0;   /* Adwaita forces 100px; tabs should be as wide as their words */
-}
-stackswitcher.pill-switcher button:hover { color: @zt_ink; }
-stackswitcher.pill-switcher button:checked {
-    color: @zt_ink;
-    border-bottom-color: @zt_accent;
-}
-/* Resources and Themes sub-pages */
-stackswitcher.zt-subtabs button {
-    background-color: transparent;
-    background-image: none;
-    color: @zt_dim;
-    font-size: 11px;
     font-weight: 600;
-    letter-spacing: 1px;
+    letter-spacing: 0.4px;
     border: none;
-    border-radius: 0;
-    border-bottom: 2px solid transparent;
-    padding: 5px 14px 4px 14px;
-    min-height: 0;
+    border-radius: 24px;
+    padding: 4px 8px;
+    margin: 0 2px;
+    min-height: 26px;
     min-width: 0;
 }
-stackswitcher.zt-subtabs button + button { border-left: 1px solid @zt_rule; }
-stackswitcher.zt-subtabs button:first-child { padding-left: 0; }
-stackswitcher.zt-subtabs button:hover { color: @zt_ink; }
-stackswitcher.zt-subtabs button:checked { color: @zt_ink; border-bottom-color: @zt_accent; }
+stackswitcher.zt-subtabs button { font-size: 11px; padding: 2px 12px; }
+stackswitcher.pill-switcher button:hover, stackswitcher.zt-subtabs button:hover {
+    color: @zt_ink;
+    background-color: @zt_raised;
+}
+stackswitcher.pill-switcher button:checked, stackswitcher.zt-subtabs button:checked {
+    color: @zt_bg;
+    background-color: @zt_accent;
+}
+.zt-meter {
+    border-radius: 20px;
+    padding: 0 8px;
+    background-color: alpha(@zt_accent, 0.10);
+}
+.zt-meter.zt-memory { background-color: alpha(@zt_signal, 0.10); }
+.zt-meter .zt-stat-key { color: @zt_accent; }
+.zt-meter.zt-memory .zt-stat-key { color: @zt_signal; }
 .zt-stat-key {
     color: @zt_dim;
     font-size: 11px;
@@ -108,7 +112,7 @@ combobox button, button.tree-toggle, dialog button, .props-dialog button {
     background-color: @zt_surface;
     color: @zt_ink;
     border: 1px solid @zt_rule;
-    border-radius: 4px;
+    border-radius: 18px;
     padding: 3px 10px;
     min-height: 24px;
 }
@@ -121,19 +125,21 @@ button.tree-toggle:checked {
 button.zt-icon-btn {
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 4px;
+    border-radius: 18px;
     color: @zt_dim;
     padding: 3px 6px;
     min-height: 24px;
 }
-button.zt-icon-btn:hover { color: @zt_ink; border-color: @zt_rule; }
+button.zt-icon-btn:hover { color: @zt_ink; background-color: @zt_raised; }
+.zt-header .zt-icon-btn { font-size: 11px; font-weight: 600; padding: 3px 6px; }
+button.zt-count { background-color: @zt_surface; padding: 2px 10px; }
 button.zt-icon-btn:checked { color: @zt_accent; border-color: @zt_accent; }
 entry, .search-entry, spinbutton, spinbutton entry {
     background-color: @zt_surface;
     color: @zt_ink;
     caret-color: @zt_accent;
     border: 1px solid @zt_rule;
-    border-radius: 4px;
+    border-radius: 18px;
     padding: 3px 10px;
     min-height: 24px;
 }
@@ -144,7 +150,7 @@ entry selection { background-color: @zt_selected; color: @zt_ink; }
 
 /* ---- tables: departure board ---- */
 treeview.data-table {
-    background-color: @zt_bg;
+    background-color: @zt_panel;
     color: @zt_ink;
     font-size: 13px;
 }
@@ -154,7 +160,7 @@ treeview.data-table:selected, treeview.data-table:selected:focus {
     color: @zt_ink;
 }
 treeview.data-table header button {
-    background-color: @zt_bg;
+    background-color: @zt_panel;
     color: @zt_dim;
     font-size: 11px;
     font-weight: 600;
@@ -164,7 +170,7 @@ treeview.data-table header button {
     border-radius: 0;
     padding: 7px 8px;
 }
-treeview.data-table header button:hover { color: @zt_ink; }
+treeview.data-table header button:hover { color: @zt_accent; }
 treeview.data-table header button arrow { color: @zt_accent; }
 treeview.data-table.expander { color: @zt_dim; }
 
@@ -194,10 +200,10 @@ progressbar { color: @zt_dim; font-size: 12px; font-feature-settings: "tnum"; }
 progressbar trough {
     background-color: @zt_surface;
     border: none;
-    border-radius: 2px;
+    border-radius: 8px;
     min-height: 6px;
 }
-progressbar progress { border: none; border-radius: 2px; min-height: 6px; }
+progressbar progress { border: none; border-radius: 8px; min-height: 6px; }
 progressbar.cpu-bar progress { background-color: @zt_accent; }
 progressbar.ram-bar progress { background-color: @zt_signal; }
 progressbar.swap-bar progress { background-color: @zt_accent; }
@@ -216,7 +222,7 @@ menu, .context-menu {
     border: 1px solid @zt_rule;
     padding: 4px 0;
 }
-menuitem { padding: 5px 14px; color: @zt_ink; }
+menuitem { border-radius: 8px; margin: 0 4px; padding: 5px 12px; color: @zt_ink; }
 menuitem:hover { background-color: @zt_selected; color: @zt_ink; }
 menuitem:disabled, menuitem:disabled label { color: @zt_dim; }
 menu separator { background-color: @zt_rule; min-height: 1px; margin: 4px 0; }
@@ -225,7 +231,7 @@ tooltip, tooltip.background {
     background-color: @zt_raised;
     color: @zt_ink;
     border: 1px solid @zt_rule;
-    border-radius: 4px;
+    border-radius: 8px;
 }
 .props-key { color: @zt_dim; font-size: 11px; font-weight: 600; }
 .props-value { color: @zt_ink; font-size: 13px; font-feature-settings: "tnum"; }
@@ -237,7 +243,12 @@ checkbutton check:checked, radiobutton radio:checked {
 checkbutton check, radiobutton radio { border: 1px solid @zt_strong; background-color: @zt_surface; }
 
 /* ---- themes tab ---- */
-.zt-theme-row { border-bottom: 1px solid @zt_rule; padding: 10px 0; }
+.zt-legend-row { padding: 6px 8px; }
+.zt-theme-row { padding: 12px 16px; margin-bottom: 8px; }
+.zt-theme-row:hover { background-color: @zt_surface; }
+.zt-theme-row.zt-current { background-color: @zt_tint; border-color: @zt_accent; }
+.zt-current .theme-name { color: @zt_ink; }
+.zt-island .section-label { color: @zt_ink; }
 .theme-name { color: @zt_ink; font-weight: 600; font-size: 13px; }
 .theme-desc { color: @zt_dim; font-size: 12px; }
 
@@ -267,11 +278,12 @@ checkbutton check, radiobutton radio { border: 1px solid @zt_strong; background-
 
 /* Keyboard focus */
 *:focus { outline-color: @zt_accent; outline-style: solid; outline-width: 2px; outline-offset: -2px; }
+stackswitcher button:checked:focus { outline-color: @zt_bg; outline-offset: -4px; }
 treeview.data-table:focus { outline-width: 1px; outline-offset: -1px; }
 
 /* GTK can leave focus on a different tab from the selected page. */
 stackswitcher.zt-subtabs button:focus { outline-style: none; outline-width: 0; }
 stackswitcher.zt-subtabs.zt-keyboard button:focus label {
     text-decoration-line: underline;
-    text-decoration-color: @zt_accent;
+    text-decoration-color: currentColor;
 }

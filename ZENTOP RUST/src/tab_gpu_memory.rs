@@ -20,7 +20,7 @@ impl GpuMemoryPage {
         let widget = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         widget.set_vexpand(true);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        ui::margins(&content, 20, 20, 14, 24);
+        ui::margins(&content, 12, 12, 12, 12);
         let status = ui::label("Waiting for GPU memory readings…", "theme-desc", 0.0);
         status.set_no_show_all(true);
         status.show();
@@ -89,7 +89,8 @@ struct DeviceRow {
 impl DeviceRow {
     fn new(ctx: &AppContext) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        let (header, _) = ui::section_header(&widget, "GPU", 8, &ctx.tnum, false);
+        widget.style_context().add_class("zt-island");
+        let (header, _) = ui::section_header(&widget, "GPU", 0, &ctx.tnum, false);
         let heading = ui::label("", "theme-name", 0.0);
         heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
         header.pack_start(&heading, true, true, 0);

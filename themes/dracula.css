@@ -1,0 +1,10 @@
+/* Dracula */
+@define-color zt_bg #191927;
+@define-color zt_accent #C49FFF;
+@define-color zt_signal #50FA7B;
+@define-color zt_ink mix(@zt_accent, white, 0.91);
+@define-color zt_panel mix(@zt_bg, @zt_ink, 0.056);
+@define-color zt_selected mix(@zt_bg, @zt_accent, 0.58);
+@define-color zt_shadow alpha(black, 0.24);
+
+@import url("common/performance.css");

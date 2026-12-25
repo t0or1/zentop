@@ -24,12 +24,12 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     ctx.current_user = "alice".into();
     ctx.total_mem = 104_857_600;
     let mut config = ProcessConfig::in_dir(config_dir.path());
-    config.toggle_pin("Pin fixture");
-    config.set_highlight("Pin fixture", "#E0B648");
+    config.toggle_pin("Pin fixture").unwrap();
+    config.set_highlight("Pin fixture", "#E0B648").unwrap();
     ctx.process_config.replace(config);
     let requests = Rc::new(Cell::new(0));
     let settings = AppConfig::in_dir(config_dir.path());
-    settings.set_theme("eva01");
+    settings.set_theme("eva01").unwrap();
     let ctx = Rc::new(ctx);
     let tab = ProcessesTab::with_config(ctx.clone(), settings.clone(), {
         let requests = requests.clone();

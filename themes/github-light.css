@@ -1,0 +1,10 @@
+/* GitHub Light */
+@define-color zt_bg #F6F8FA;
+@define-color zt_accent #0653B0;
+@define-color zt_signal #004E24;
+@define-color zt_ink mix(@zt_signal, black, 0.86);
+@define-color zt_panel mix(@zt_bg, white, 0.80);
+@define-color zt_selected mix(@zt_bg, @zt_accent, 0.69);
+@define-color zt_shadow alpha(@zt_ink, 0.10);
+
+@import url("common/performance.css");

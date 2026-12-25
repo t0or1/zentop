@@ -65,12 +65,20 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
         .unwrap()
         .downcast::<gtk::Viewport>()
         .unwrap();
-    let content = viewport
+    let panels = viewport
         .child()
         .unwrap()
         .downcast::<gtk::Box>()
         .unwrap()
         .children();
+    let panel = |i: usize| {
+        let panel = panels[i].downcast_ref::<gtk::Box>().unwrap();
+        assert!(panel.style_context().has_class("zt-island"));
+        panel.children()
+    };
+    let cpu = panel(0);
+    let memory = panel(1);
+    assert_eq!(panel(2).len(), 2);
     let power = child("power").downcast::<gtk::Box>().unwrap();
     let temps = child("temps").downcast::<gtk::Box>().unwrap();
     assert!(power.children().is_empty() && temps.children().is_empty());
@@ -81,16 +89,16 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
     )
     .unwrap();
     assert!(tab.refresh());
-    assert_eq!(row_text(&content[0]), ["CPU", "Example CPU", "20%"]);
+    assert_eq!(row_text(&cpu[0]), ["CPU", "Example CPU", "20%"]);
     assert_eq!(
-        row_text(&content[3]),
+        row_text(&memory[0]),
         ["MEMORY", "", "768.0KB / 1.0MB  ·  75%"]
     );
     assert_eq!(
-        row_text(&content[5]),
+        row_text(&memory[2]),
         ["SWAP", "", "512.0KB / 1.0MB  ·  50%"]
     );
-    let grid = content[2].downcast_ref::<gtk::FlowBox>().unwrap();
+    let grid = cpu[2].downcast_ref::<gtk::FlowBox>().unwrap();
     let field = |index, slot: usize| {
         grid.child_at_index(index)
             .unwrap()
@@ -127,7 +135,7 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
     assert_eq!(sparse_value.label(), "100%");
     assert_eq!(field(1, 1).label(), "2.80 GHz");
 
-    let expander = content
+    let expander = panels
         .last()
         .unwrap()
         .downcast_ref::<gtk::Expander>()
@@ -151,34 +159,33 @@ fn resources_lazily_loads_sensors_and_keeps_general_readings_current() {
     assert!(tab.refresh());
     assert_eq!(ctx.sampler.borrow().mem.percent, 50.0);
     assert_eq!(ctx.sampler.borrow().core_mhz[0], 2100.0);
-    assert_eq!(row_text(&content[3])[2], "768.0KB / 1.0MB  ·  75%");
+    assert_eq!(row_text(&memory[0])[2], "768.0KB / 1.0MB  ·  75%");
     assert_eq!(row_text(&fields[1]), ["I/O", "3.25%"]);
     stack.set_visible_child_name("temps");
     assert_eq!(temps.children().len(), 1);
     stack.set_visible_child_name("general");
     assert_eq!(row_text(&fields[1]), ["I/O", "1.05%"]);
     assert_eq!(clock.label(), "3.10 GHz");
-    assert_eq!(row_text(&content[3])[2], "512.0KB / 1.0MB  ·  50%");
-    assert_eq!(row_text(&content[5])[2], "No swap");
+    assert_eq!(row_text(&memory[0])[2], "512.0KB / 1.0MB  ·  50%");
+    assert_eq!(row_text(&memory[2])[2], "No swap");
     fs::write(proc_root.join("meminfo"), "").unwrap();
     tab.refresh();
-    assert_eq!(row_text(&content[3])[2], "-");
-    assert_eq!(row_text(&content[5])[2], "-");
+    assert_eq!(row_text(&memory[0])[2], "-");
+    assert_eq!(row_text(&memory[2])[2], "-");
     fs::write(
         proc_root.join("meminfo"),
         "MemTotal: 1024 kB\nMemFree: 256 kB\n",
     )
     .unwrap();
     tab.refresh();
-    assert_eq!(row_text(&content[3])[2], "768.0KB / 1.0MB  ·  75%");
-    assert_eq!(row_text(&content[5])[2], "No swap");
-    ctx.theme.borrow_mut().upgraded = true;
-    ctx.apply_motion_all();
+    assert_eq!(row_text(&memory[0])[2], "768.0KB / 1.0MB  ·  75%");
+    assert_eq!(row_text(&memory[2])[2], "No swap");
+    ctx.set_upgraded(true);
     assert_eq!(
         stack.transition_type(),
         gtk::StackTransitionType::SlideLeftRight
     );
-    assert_eq!(stack.transition_duration(), 220);
+    assert_eq!(stack.transition_duration(), 320);
     // SAFETY: the local offscreen window and its children are not used again.
     unsafe { window.destroy() };
 }

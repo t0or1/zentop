@@ -1,12 +1,10 @@
 /* MAGI */
-@define-color zt_bg #100D09;
-@define-color zt_accent #FFBF46;
-@define-color zt_signal #FF8056;
-
-@define-color zt_ink mix(@zt_accent, white, 0.56);
-@define-color zt_idle mix(@zt_bg, @zt_ink, 0.58);
+@define-color zt_bg #18130F;
+@define-color zt_accent #FFBD78;
+@define-color zt_signal #ADDE9A;
+@define-color zt_ink mix(@zt_accent, white, 0.91);
+@define-color zt_panel mix(@zt_bg, @zt_ink, 0.056);
 @define-color zt_selected mix(@zt_bg, @zt_accent, 0.45);
-@define-color zt_strip mix(@zt_bg, black, 0.32);
-@define-color zt_shadow alpha(black, 0.30);
+@define-color zt_shadow alpha(black, 0.24);
 
 @import url("common/performance.css");

@@ -33,6 +33,9 @@ fn sixteen_threads_fit_narrow_and_wide_windows() {
         .child()
         .and_downcast::<gtk::Box>()
         .unwrap()
+        .children()[0]
+        .downcast_ref::<gtk::Box>()
+        .unwrap()
         .children()[2]
         .clone()
         .downcast::<gtk::FlowBox>()

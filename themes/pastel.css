@@ -1,12 +1,10 @@
 /* PASTEL PINK */
 @define-color zt_bg #FFF2F7;
-@define-color zt_accent #B32362;
-@define-color zt_signal #7040A0;
-
-@define-color zt_ink mix(@zt_signal, black, 0.69);
-@define-color zt_idle mix(@zt_bg, @zt_ink, 0.66);
-@define-color zt_selected mix(@zt_bg, @zt_accent, 0.67);
-@define-color zt_strip mix(@zt_bg, @zt_accent, 0.08);
-@define-color zt_shadow alpha(@zt_ink, 0.12);
+@define-color zt_accent #A51D59;
+@define-color zt_signal #673598;
+@define-color zt_ink mix(@zt_signal, black, 0.73);
+@define-color zt_panel mix(@zt_bg, white, 0.80);
+@define-color zt_selected mix(@zt_bg, @zt_accent, 0.60);
+@define-color zt_shadow alpha(@zt_ink, 0.10);
 
 @import url("common/performance.css");

@@ -111,10 +111,12 @@ impl Inner {
                 }
             }
         }
-        self.config.save_process_table(json!({
+        if let Err(error) = self.config.save_process_table(json!({
             "order": order, "visible": visible, "sort": sort_key,
             "indicators": self.indicators.get(), "descending": sort.reverse, "system_cpu": self.system_cpu.get(),
-        }));
+        })) {
+            self.ctx.show_error(&format!("Could not save the table layout. Changes apply to this session only.\n\n{error}"));
+        }
     }
 
     pub(super) fn column_menu(self: &Rc<Self>) -> gtk::MenuButton {

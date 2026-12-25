@@ -100,6 +100,13 @@ fn graphs_render_recent_samples_and_run_transitions_only_while_mapped() {
     assert!(!motion.running());
     assert_eq!(motion.progress(), 1.0);
     let window = offscreen(&area, 120, 60);
+    let settings = area.settings().unwrap();
+    let enabled = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(false);
+    motion.start();
+    assert!(!motion.running());
+    assert_eq!(motion.progress(), 1.);
+    settings.set_gtk_enable_animations(true);
     motion.start();
     assert!(motion.running());
     assert!(motion.progress() < 1.0);
@@ -121,6 +128,7 @@ fn graphs_render_recent_samples_and_run_transitions_only_while_mapped() {
     motion.start();
     assert!(!motion.running());
     assert_eq!(motion.progress(), 1.0);
+    settings.set_gtk_enable_animations(enabled);
     // SAFETY: the local offscreen window is never used after destruction.
     unsafe { window.destroy() };
 
@@ -213,6 +221,31 @@ fn verify_fill_gaps() {
     theme.borrow_mut().read_from(&style);
     assert_eq!(theme.borrow().hex("g-bg"), "#000000");
     assert_eq!(theme.borrow().hex("s0"), "#FFFFFF");
+    // A single valid value between gaps must still leave a point, even
+    // after the ring wraps. Later values keep it distinct from the end dot.
+    for upgraded in [false, true] {
+        theme.borrow_mut().upgraded = upgraded;
+        for fill in [false, true] {
+            let graph = HistoryGraph::new(theme.clone(), ["s0"], 100., false, 100);
+            graph.set_fill(fill);
+            for n in -5..60 {
+                graph.push(&[match n {
+                    30 => 90.,
+                    4 | 5 | 51 | 52 => 20.,
+                    _ => f64::NAN,
+                }]);
+            }
+            let pixels = capture(graph.widget(), 590, 100);
+            let pixel = |x: usize, y: usize| pixels[(y * 590 + x) * 4];
+            assert!(
+                pixel(300, 10) > 0,
+                "invisible spike, upgraded={upgraded} fill={fill}"
+            );
+            assert_eq!(pixel(300, 70), 0, "isolated sample filled down to zero");
+            assert_eq!(pixel(290, 10), 0, "gap was bridged");
+        }
+    }
+    theme.borrow_mut().upgraded = false;
     let graph = HistoryGraph::new(theme, ["s0"], 100., false, 100);
     for n in 0..60 {
         graph.push(&[if (15..45).contains(&n) { f64::NAN } else { 80. }]);

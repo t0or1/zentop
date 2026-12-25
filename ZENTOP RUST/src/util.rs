@@ -312,11 +312,7 @@ impl AppContext {
         switcher.set_stack(Some(stack));
         switcher.set_homogeneous(false);
         switcher.style_context().add_class("zt-subtabs");
-        switcher.connect_realize(|tabs| {
-            for child in tabs.children() {
-                Self::pointer_button(&child);
-            }
-        });
+        crate::navigation::attach(&switcher, self);
         if let Some(window) = self.window() {
             let weak = switcher.downgrade();
             let sync_focus = move |window: &gtk::Window| {
@@ -343,8 +339,13 @@ impl AppContext {
         apply_motion(stack, top, self.theme.borrow().upgraded);
     }
 
-    pub fn apply_motion_all(&self) {
-        let upgraded = self.theme.borrow().upgraded;
+    pub fn set_upgraded(&self, upgraded: bool) {
+        self.theme.borrow_mut().upgraded = upgraded;
+        // Override GtkSettings in this process only. GtkStack, CSS and our
+        // frame callbacks must use the same mode, even at first startup.
+        if let Some(settings) = self.window().and_then(|window| window.settings()) {
+            settings.set_gtk_enable_animations(upgraded);
+        }
         for (index, stack) in self.stacks.borrow().iter().enumerate() {
             if let Some(stack) = stack.upgrade() {
                 apply_motion(&stack, index == 0, upgraded);
@@ -372,7 +373,7 @@ fn apply_motion(stack: &gtk::Stack, top: bool, upgraded: bool) {
 
     if upgraded {
         stack.set_transition_type(if top { Crossfade } else { SlideLeftRight });
-        stack.set_transition_duration(if top { 160 } else { 220 });
+        stack.set_transition_duration(if top { 280 } else { 320 });
     } else {
         stack.set_transition_type(None);
     }

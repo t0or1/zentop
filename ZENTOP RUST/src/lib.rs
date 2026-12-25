@@ -17,6 +17,7 @@ pub mod hw_info;
 mod model;
 #[cfg_attr(windows, path = "windows/native.rs")]
 pub mod native;
+mod navigation;
 #[cfg_attr(windows, allow(dead_code))]
 mod nvml;
 #[cfg(unix)]

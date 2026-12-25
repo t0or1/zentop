@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::env;
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -48,7 +49,12 @@ impl ProcessConfig {
     }
 
     fn load(path: Option<PathBuf>) -> Self {
-        let preferences = read_json(path.as_deref())
+        let preferences = Self::parse(read_json(path.as_deref()).unwrap_or_default());
+        Self { path, preferences }
+    }
+
+    fn parse(values: Map<String, Value>) -> BTreeMap<String, ProcessPreference> {
+        values
             .into_iter()
             .filter_map(|(name, value)| {
                 let entry = value.as_object()?;
@@ -64,8 +70,7 @@ impl ProcessConfig {
                 (pinned || highlight.is_some())
                     .then_some((name, ProcessPreference { pinned, highlight }))
             })
-            .collect();
-        Self { path, preferences }
+            .collect()
     }
 
     pub(crate) fn style(&self, name: &str) -> (bool, Option<&str>) {
@@ -82,51 +87,31 @@ impl ProcessConfig {
         self.style(name).1
     }
 
-    // Preferences are cached for rendering. Pick up changes from other
-    // handles only on edits, never on the per-process refresh path.
-    fn refresh_preferences(&mut self) {
-        if let Some(path) = self.path.as_ref() {
-            self.preferences = Self::load(Some(path.clone())).preferences;
-        }
+    pub fn toggle_pin(&mut self, name: &str) -> io::Result<()> {
+        self.edit(name, |entry| entry.pinned = !entry.pinned)
     }
 
-    pub fn toggle_pin(&mut self, name: &str) {
-        self.refresh_preferences();
-        let entry = self.preferences.entry(name.to_owned()).or_default();
-        entry.pinned = !entry.pinned;
-        self.save(name);
-    }
-
-    pub fn set_highlight(&mut self, name: &str, hex: &str) {
+    pub fn set_highlight(&mut self, name: &str, hex: &str) -> io::Result<()> {
         if !valid_highlight(hex) {
-            return;
+            return Ok(());
         }
-        self.refresh_preferences();
-        self.preferences
-            .entry(name.to_owned())
-            .or_default()
-            .highlight = Some(hex.to_owned());
-        self.save(name);
+        self.edit(name, |entry| entry.highlight = Some(hex.to_owned()))
     }
 
-    pub fn remove_highlight(&mut self, name: &str) {
-        self.refresh_preferences();
-        if let Some(entry) = self.preferences.get_mut(name) {
-            entry.highlight = None;
-        }
-        self.save(name);
+    pub fn remove_highlight(&mut self, name: &str) -> io::Result<()> {
+        self.edit(name, |entry| entry.highlight = None)
     }
 
-    fn save(&mut self, updated_name: &str) {
-        if self
-            .preferences
-            .get(updated_name)
-            .is_some_and(|entry| !entry.pinned && entry.highlight.is_none())
-        {
-            self.preferences.remove(updated_name);
+    // Re-read on edits only. Publish the new cache after the atomic write succeeds.
+    fn edit(&mut self, name: &str, change: impl FnOnce(&mut ProcessPreference)) -> io::Result<()> {
+        let path = self.path.as_deref();
+        let mut preferences = Self::parse(read_json(path)?);
+        let entry = preferences.entry(name.to_owned()).or_default();
+        change(entry);
+        if !entry.pinned && entry.highlight.is_none() {
+            preferences.remove(name);
         }
-        let values = self
-            .preferences
+        let values = preferences
             .iter()
             .map(|(name, entry)| {
                 let mut value = Map::new();
@@ -139,7 +124,9 @@ impl ProcessConfig {
                 (name.clone(), Value::Object(value))
             })
             .collect();
-        save_json(self.path.as_deref(), &values);
+        save_json(path, &values)?;
+        self.preferences = preferences;
+        Ok(())
     }
 }
 
@@ -172,7 +159,7 @@ impl AppConfig {
     }
 
     pub(crate) fn appearance(&self) -> (String, bool) {
-        let settings = read_json(self.path.as_deref());
+        let settings = read_json(self.path.as_deref()).unwrap_or_default();
         let id = settings
             .get("theme")
             .and_then(Value::as_str)
@@ -182,20 +169,20 @@ impl AppConfig {
         (id, upgraded)
     }
 
-    pub fn set_theme(&self, id: &str) {
-        self.set(&[("theme", id)]);
+    pub fn set_theme(&self, id: &str) -> io::Result<()> {
+        self.set(&[("theme", id)])
     }
 
     pub fn get_upgraded(&self) -> bool {
         self.appearance().1
     }
 
-    pub fn set_upgraded(&self, upgraded: bool) {
-        self.set(&[("theme_style", theme_style(upgraded))]);
+    pub fn set_upgraded(&self, upgraded: bool) -> io::Result<()> {
+        self.set(&[("theme_style", theme_style(upgraded))])
     }
 
-    pub(crate) fn set_appearance(&self, id: &str, upgraded: bool) {
-        self.set(&[("theme", id), ("theme_style", theme_style(upgraded))]);
+    pub(crate) fn set_appearance(&self, id: &str, upgraded: bool) -> io::Result<()> {
+        self.set(&[("theme", id), ("theme_style", theme_style(upgraded))])
     }
 
     pub(crate) fn hud_dir(&self) -> Option<PathBuf> {
@@ -204,24 +191,25 @@ impl AppConfig {
 
     pub(crate) fn process_table(&self) -> Value {
         read_json(self.path.as_deref())
+            .unwrap_or_default()
             .remove("process_table")
             .unwrap_or_default()
     }
 
-    pub(crate) fn save_process_table(&self, table: Value) {
+    pub(crate) fn save_process_table(&self, table: Value) -> io::Result<()> {
         let path = self.path.as_deref();
-        let mut values = read_json(path);
+        let mut values = read_json(path)?;
         values.insert("process_table".into(), table);
-        save_json(path, &values);
+        save_json(path, &values)
     }
 
-    fn set(&self, changes: &[(&str, &str)]) {
+    fn set(&self, changes: &[(&str, &str)]) -> io::Result<()> {
         let path = self.path.as_deref();
-        let mut values = read_json(path);
+        let mut values = read_json(path)?;
         for &(key, value) in changes {
             values.insert(key.to_owned(), Value::String(value.to_owned()));
         }
-        save_json(path, &values);
+        save_json(path, &values)
     }
 }
 
@@ -229,20 +217,33 @@ fn theme_style(upgraded: bool) -> &'static str {
     if upgraded { "upgraded" } else { "performance" }
 }
 
-fn read_json(path: Option<&Path>) -> Map<String, Value> {
-    path.and_then(|path| File::open(path).ok())
-        .and_then(|file| serde_json::from_reader(file).ok())
-        .unwrap_or_default()
+// Startup may fall back to defaults. A write must distinguish an absent
+// file from one whose existing preferences could not be recovered.
+fn read_json(path: Option<&Path>) -> io::Result<Map<String, Value>> {
+    let path = path.ok_or_else(|| io::Error::other("Settings directory unavailable"))?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+            return Ok(Map::new());
+        }
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("Cannot read {}: {e}", path.display()),
+            ));
+        }
+    };
+    serde_json::from_reader(file).map_err(|e| {
+        io::Error::new(
+            e.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
+            format!("Cannot read {}: {e}", path.display()),
+        )
+    })
 }
 
-fn save_json(path: Option<&Path>, values: &Map<String, Value>) {
-    let Some(path) = path else {
-        eprintln!("Could not save settings: home directory unavailable");
-        return;
-    };
-    if let Err(error) = atomic_json::write(path, 0o755, 8 * 1024, |file| {
+fn save_json(path: Option<&Path>, values: &Map<String, Value>) -> io::Result<()> {
+    let path = path.ok_or_else(|| io::Error::other("Settings directory unavailable"))?;
+    atomic_json::write(path, 0o755, 8 * 1024, |file| {
         serde_json::to_writer_pretty(file, values)
-    }) {
-        eprintln!("Could not save {}: {error}", path.display());
-    }
+    })
 }

@@ -6,12 +6,8 @@ use crate::{
 use gtk::{glib, prelude::*};
 use std::{cell::Cell, rc::Rc};
 
-const PERFORMANCE_NOTE: &str =
-    "Flat and still: no shadows, gradients or animation. The lightest to draw; the default.";
-const UPGRADED_NOTE: &str = "The same palettes with depth and motion: lit surfaces, glowing meters, short transitions, \
-     smooth curved graphs that scroll, and charts that ease between values. \
-     Animations only run when something changes, at up to 30 frames per second. They cost more CPU: \
-     Resources goes from about 0.1% to 1.5% of one core while it's on screen, Pie Graph from 0.3% to 0.9%.";
+const PERFORMANCE_NOTE: &str = "Flat surfaces and instant updates for minimal overhead.";
+const UPGRADED_NOTE: &str = "Soft lighting, sliding controls and fluid charts. Animations stay on even when desktop effects are off.";
 
 pub struct ThemesTab {
     widget: gtk::Box,
@@ -31,7 +27,7 @@ impl ThemesTab {
         let pages = gtk::Stack::new();
         let groups = [gtk::Stack::new(), gtk::Stack::new()];
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        ui::margins(&toolbar, 20, 20, 12, 0);
+        ui::margins(&toolbar, 12, 12, 12, 0);
         toolbar.pack_start(&ctx.subtabs(&groups[0]), false, false, 0);
         toolbar.pack_end(&ctx.subtabs(&pages), false, false, 0);
         widget.pack_start(&toolbar, false, false, 0);
@@ -57,20 +53,28 @@ impl ThemesTab {
             ),
         ] {
             let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            ui::margins(&page, 20, 20, 14, 0);
-            page.pack_start(&ui::section_label(heading), false, false, 0);
+            ui::margins(&page, 12, 12, 16, 0);
+            let heading = ui::section_label(heading);
+            heading.set_margin_start(12);
+            page.pack_start(&heading, false, false, 0);
             let note = ui::label(note, "theme-desc", 0.0);
             note.set_line_wrap(true);
             note.set_max_width_chars(110);
+            note.set_margin_start(12);
             note.set_margin_top(4);
-            note.set_margin_bottom(8);
+            note.set_margin_bottom(16);
             page.pack_start(&note, false, false, 0);
 
             let categories = &groups[usize::from(upgraded)];
             let dark = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let light = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            categories.add_titled(&dark, "dark", "DARK");
-            categories.add_titled(&light, "light", "LIGHT");
+            // Keep filters fixed and remember each list's scroll position independently.
+            for (list, id, label) in [(&dark, "dark", "DARK"), (&light, "light", "LIGHT")] {
+                let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+                scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+                scroll.add(list);
+                categories.add_titled(&scroll, id, label);
+            }
             page.pack_start(categories, true, true, 0);
             for theme in THEMES {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
@@ -90,16 +94,31 @@ impl ThemesTab {
 
                 let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 4);
                 for hex in [theme.c1, theme.c2, theme.c3] {
-                    let chip = ColorChip::fixed(ctx.theme.clone(), hex, 16, true);
+                    let chip = ColorChip::fixed(ctx.theme.clone(), hex, 24, true);
                     swatches.pack_start(chip.widget(), false, false, 0);
                     chips.push(chip);
                 }
                 row.pack_start(&swatches, false, false, 0);
 
+                let style = row.style_context();
+                if radio.is_active() {
+                    style.add_class("zt-current");
+                }
+                radio.connect_toggled(move |r| {
+                    if r.is_active() {
+                        style.add_class("zt-current");
+                    } else {
+                        style.remove_class("zt-current");
+                    }
+                });
                 let hit = gtk::EventBox::new();
+                hit.set_visible_window(false);
                 hit.add(&row);
                 let target = radio.clone();
-                hit.connect_button_press_event(move |_, _| {
+                hit.connect_button_press_event(move |_, event| {
+                    if event.button() != 1 {
+                        return glib::Propagation::Proceed;
+                    }
                     target.set_active(true);
                     glib::Propagation::Stop
                 });
@@ -113,6 +132,29 @@ impl ThemesTab {
                     &dark
                 };
                 group.pack_start(&hit, false, false, 0);
+                if theme.id == current && upgraded == current_upgraded {
+                    // Only reveal the saved choice on first layout. Respect manual
+                    // scrolling when returning to the page or resizing the window.
+                    let revealed = Cell::new(false);
+                    hit.connect_size_allocate(move |row, rect| {
+                        if revealed.get() {
+                            return;
+                        }
+                        if let Some(scroll) = row
+                            .ancestor(gtk::ScrolledWindow::static_type())
+                            .and_downcast::<gtk::ScrolledWindow>()
+                        {
+                            let adj = scroll.vadjustment();
+                            if adj.page_size() > 0. {
+                                revealed.set(true);
+                                adj.clamp_page(
+                                    f64::from(rect.y()),
+                                    f64::from(rect.y() + rect.height()),
+                                );
+                            }
+                        }
+                    });
+                }
                 radios.push((radio, theme.id, upgraded));
             }
             pages.add_titled(&page, name, title);

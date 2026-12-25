@@ -32,7 +32,8 @@ impl Compact {
         restore: impl Fn() + 'static,
     ) -> Self {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        ui::margins(&panel, 12, 12, 8, 10);
+        panel.style_context().add_class("zt-toolbar");
+        ui::margins(&panel, 6, 6, 6, 6);
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.pack_start(&super::credits::logo(), true, true, 0);
         let pin = gtk::ToggleButton::with_label("PIN");

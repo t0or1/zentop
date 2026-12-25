@@ -370,8 +370,8 @@ impl ProcessesTab {
         inner.connect_table();
         let scroller = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         scroller.set_vexpand(true);
-        scroller.set_margin_start(12);
-        scroller.set_margin_end(12);
+        scroller.style_context().add_class("zt-table");
+        ui::margins(&scroller, 12, 12, 0, 12);
         scroller.add(&inner.view);
         inner.root.pack_start(&scroller, true, true, 0);
         inner
@@ -449,7 +449,8 @@ impl ProcessesTab {
 impl Inner {
     fn build_toolbar(self: &Rc<Self>) {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        ui::margins(&bar, 20, 20, 12, 10);
+        bar.style_context().add_class("zt-toolbar");
+        ui::margins(&bar, 12, 12, 12, 12);
         let combo = &self.filter_combo;
         for (id, label) in [
             ("all", "All Processes"),

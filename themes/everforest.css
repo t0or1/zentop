@@ -1,0 +1,10 @@
+/* Everforest */
+@define-color zt_bg #101F1B;
+@define-color zt_accent #B9DF80;
+@define-color zt_signal #EBA8D1;
+@define-color zt_ink mix(@zt_accent, white, 0.91);
+@define-color zt_panel mix(@zt_bg, @zt_ink, 0.056);
+@define-color zt_selected mix(@zt_bg, @zt_accent, 0.48);
+@define-color zt_shadow alpha(black, 0.24);
+
+@import url("common/performance.css");

@@ -56,7 +56,7 @@ impl ResourcesTab {
         ctx.add_stack(&pages);
         let switcher = ctx.subtabs(&pages);
         switcher.set_halign(gtk::Align::Start);
-        ui::margins(&switcher, 20, 20, 12, 0);
+        ui::margins(&switcher, 12, 12, 12, 0);
         root.pack_start(&switcher, false, false, 0);
 
         let general = GeneralPage::new(ctx.clone(), hardware);
@@ -225,14 +225,21 @@ impl GeneralPage {
     fn new(ctx: Rc<AppContext>, hardware: HwInfo) -> Self {
         let widget = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         widget.set_vexpand(true);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        ui::margins(&content, 20, 20, 14, 24);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        ui::margins(&content, 12, 12, 12, 12);
         widget.add(&content);
 
-        let (cpu_row, cpu_value) = ui::section_header(&content, "CPU", 0, &ctx.tnum, true);
+        let island = || {
+            let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            panel.style_context().add_class("zt-island");
+            content.pack_start(&panel, false, false, 0);
+            panel
+        };
+        let cpu = island();
+        let (cpu_row, cpu_value) = ui::section_header(&cpu, "CPU", 0, &ctx.tnum, true);
         describe(&cpu_row, hardware.cpu_model());
-        let cpu_graph = HistoryGraph::new(ctx.theme.clone(), ["g-cpu"], 100.0, false, 120);
-        content.pack_start(cpu_graph.widget(), false, false, 0);
+        let cpu_graph = HistoryGraph::new(ctx.theme.clone(), ["g-cpu"], 100.0, false, 104);
+        cpu.pack_start(cpu_graph.widget(), false, false, 0);
         let core_grid = gtk::FlowBox::new();
         core_grid.set_row_spacing(10);
         core_grid.set_column_spacing(18);
@@ -245,22 +252,24 @@ impl GeneralPage {
             sampler.sample_freqs();
             build_core_rows(&ctx, &core_grid, sampler.core_ids())
         };
-        content.pack_start(&core_grid, false, false, 0);
+        cpu.pack_start(&core_grid, false, false, 0);
 
-        let (mem_row, mem_value) = ui::section_header(&content, "MEMORY", 24, &ctx.tnum, true);
+        let memory = island();
+        let (mem_row, mem_value) = ui::section_header(&memory, "MEMORY", 0, &ctx.tnum, true);
         describe(&mem_row, &hardware.ram_summary());
         let ram_bar = EasedBar::new(ctx.theme.clone(), "ram-bar");
-        content.pack_start(&ram_bar.bar, false, false, 0);
-        let (swap_row, swap_value) = ui::section_header(&content, "SWAP", 8, &ctx.tnum, true);
+        memory.pack_start(&ram_bar.bar, false, false, 0);
+        let (swap_row, swap_value) = ui::section_header(&memory, "SWAP", 8, &ctx.tnum, true);
         let swap_desc = describe(&swap_row, &hardware.swap_summary());
         let swap_bar = EasedBar::new(ctx.theme.clone(), "swap-bar");
-        content.pack_start(&swap_bar.bar, false, false, 0);
+        memory.pack_start(&swap_bar.bar, false, false, 0);
         let mem_graph =
-            HistoryGraph::new(ctx.theme.clone(), ["g-mem", "g-swap"], 100.0, false, 120);
+            HistoryGraph::new(ctx.theme.clone(), ["g-mem", "g-swap"], 100.0, false, 104);
         mem_graph.widget().set_margin_top(6);
-        content.pack_start(mem_graph.widget(), false, false, 0);
+        memory.pack_start(mem_graph.widget(), false, false, 0);
 
-        let (net_row, _) = ui::section_header(&content, "NETWORK", 24, &ctx.tnum, false);
+        let network = island();
+        let (net_row, _) = ui::section_header(&network, "NETWORK", 0, &ctx.tnum, false);
         let net_desc = describe(&net_row, &hardware.net_summary());
         let tx_label = ui::label("TX 0.0B/s", "net-sent-label", 0.0);
         tx_label.set_attributes(Some(&ctx.tnum));
@@ -269,9 +278,9 @@ impl GeneralPage {
         rx_label.set_margin_end(18);
         net_row.pack_end(&tx_label, false, false, 0);
         net_row.pack_end(&rx_label, false, false, 0);
-        let net_graph = HistoryGraph::new(ctx.theme.clone(), ["g-rx", "g-tx"], 1.0, true, 120);
+        let net_graph = HistoryGraph::new(ctx.theme.clone(), ["g-rx", "g-tx"], 1.0, true, 104);
         net_graph.set_scale_text(fmt::rate);
-        content.pack_start(net_graph.widget(), false, false, 0);
+        network.pack_start(net_graph.widget(), false, false, 0);
         let pressure = pressure::Pressure::new(&content, &ctx.sampler.borrow().pressure_dir());
         Self {
             widget,

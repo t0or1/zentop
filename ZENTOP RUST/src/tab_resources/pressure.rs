@@ -34,6 +34,7 @@ impl Pressure {
         }
         body.pack_start(&ui::label("Share of time at least one task was waiting for each resource. Higher means more waiting.","theme-desc",0.),false,false,0);
         body.pack_start(&line, false, false, 0);
+        expander.style_context().add_class("zt-island");
         expander.add(&body);
         parent.pack_start(&expander, false, false, 0);
         Some(Self { expander, fields })

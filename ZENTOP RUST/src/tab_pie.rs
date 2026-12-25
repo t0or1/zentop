@@ -49,13 +49,17 @@ impl PieTab {
     }
 
     pub(crate) fn with_jump(ctx: &AppContext, jump: impl Fn(Identity) + 'static) -> Self {
-        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 32);
-        ui::margins(&widget, 20, 20, 20, 20);
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        ui::margins(&widget, 12, 12, 12, 12);
         let pie = PieGraph::new(ctx.theme.clone());
         pie.widget().set_hexpand(true);
         pie.widget().set_vexpand(true);
-        widget.pack_start(pie.widget(), true, true, 0);
+        let chart = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        chart.style_context().add_class("zt-island");
+        chart.pack_start(pie.widget(), true, true, 0);
+        widget.pack_start(&chart, true, true, 0);
         let side = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        side.style_context().add_class("zt-island");
         side.set_size_request(324, -1);
         side.pack_start(&ui::section_label("TOP CONSUMERS"), false, false, 0);
         let mode = gtk::ComboBoxText::new();

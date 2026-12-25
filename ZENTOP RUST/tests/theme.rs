@@ -9,9 +9,39 @@ use zentop::util::fmt::contrast;
 fn finds_both_variants_and_the_bundled_fonts() {
     assert_eq!(
         THEMES.map(|theme| theme.id),
-        ["default", "eva01", "magi", "eva00", "eva02", "pastel"]
+        [
+            "default",
+            "eva01",
+            "magi",
+            "eva00",
+            "eva02",
+            "pastel",
+            "dracula",
+            "tokyo-night",
+            "everforest",
+            "solarized-light",
+            "catppuccin-latte",
+            "github-light",
+        ]
     );
 
+    assert_eq!(
+        THEMES.map(|theme| theme.name),
+        [
+            "DEFAULT — GitHub Dark",
+            "EVA-01",
+            "MAGI",
+            "EVA-00",
+            "EVA-02",
+            "PASTEL PINK",
+            "Dracula",
+            "Tokyo Night",
+            "Everforest",
+            "Solarized Light",
+            "Catppuccin Latte",
+            "GitHub Light",
+        ]
+    );
     for theme in THEMES {
         assert!(theme_file(theme.id, false).is_file(), "{}", theme.id);
         assert!(theme_file(theme.id, true).is_file(), "{}", theme.id);
@@ -124,7 +154,38 @@ fn check_palette(id: &str, context: &gtk::StyleContext, colors: &ThemeColors) {
     for key in ["ink", "idle", "hot", "g-rx", "g-tx"] {
         check(key, colors.get_role(key), bg, 4.5);
     }
-    for surface in ["zt_bg", "zt_strip", "zt_raised", "zt_surface"] {
+    check("selected pill text", bg, named("zt_accent"), 4.5);
+    let blend = |a: gdk::RGBA, b: gdk::RGBA, amount: f64| {
+        let mix = |x: f64, y: f64| x + (y - x) * amount;
+        gdk::RGBA::new(
+            mix(a.red(), b.red()),
+            mix(a.green(), b.green()),
+            mix(a.blue(), b.blue()),
+            1.,
+        )
+    };
+    // Upgraded combines a 22% signal gradient with the moving white highlight.
+    for step in 0..=10 {
+        let pill = blend(
+            named("zt_accent"),
+            named("zt_signal"),
+            0.022 * f64::from(step),
+        );
+        check("pill gradient", bg, pill, 4.5);
+        check(
+            "pill reflection",
+            bg,
+            blend(pill, gdk::RGBA::WHITE, 0.14),
+            4.5,
+        );
+    }
+    for key in ["zt_accent", "zt_signal"] {
+        let tint = named(key);
+        let surface = blend(named("zt_panel"), tint, 0.1);
+        check("meter label", tint, surface, 4.5);
+        check("meter value", named("zt_ink"), surface, 4.5);
+    }
+    for surface in ["zt_bg", "zt_panel", "zt_raised", "zt_surface", "zt_tint"] {
         check("labels", named("zt_dim"), named(surface), 4.5);
         check("text", named("zt_ink"), named(surface), 4.5);
         check("focus", named("zt_accent"), named(surface), 3.0);

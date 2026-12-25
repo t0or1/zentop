@@ -6,6 +6,12 @@ pub const MOTION_FRAME_US: i64 = 33_000;
 pub const HISTORY_LEN: usize = 60;
 pub const SERIES: [&str; 8] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"];
 
+pub(crate) fn animations_enabled(widget: &impl IsA<gtk::Widget>) -> bool {
+    widget
+        .settings()
+        .is_some_and(|s| s.is_gtk_enable_animations())
+}
+
 pub fn ease_out(t: f64) -> f64 {
     let remaining = 1.0 - t.clamp(0.0, 1.0);
     1.0 - remaining * remaining * remaining
@@ -23,6 +29,7 @@ pub struct Motion {
     widget: glib::WeakRef<gtk::Widget>,
     state: Rc<RefCell<MotionState>>,
     duration: i64,
+    frame_interval: i64,
 }
 
 impl Motion {
@@ -31,6 +38,16 @@ impl Motion {
             widget: widget.as_ref().downgrade(),
             state: Rc::default(),
             duration: duration_us.max(1),
+            frame_interval: MOTION_FRAME_US,
+        }
+    }
+
+    /// Interactive controls can use every display frame for a short burst.
+    /// Charts keep the lower cadence used for background sampling.
+    pub(crate) fn interactive(widget: &impl IsA<gtk::Widget>, duration_us: i64) -> Self {
+        Self {
+            frame_interval: 0,
+            ..Self::new(widget, duration_us)
         }
     }
 
@@ -42,7 +59,10 @@ impl Motion {
         let Some(widget) = self.widget.upgrade() else {
             return;
         };
-        let Some(clock) = widget.frame_clock().filter(|_| widget.is_mapped()) else {
+        let Some(clock) = widget
+            .frame_clock()
+            .filter(|_| widget.is_mapped() && animations_enabled(&widget))
+        else {
             self.stop();
             widget.queue_draw();
             return;
@@ -53,6 +73,7 @@ impl Motion {
         if state.tick.is_none() {
             let shared = Rc::clone(&self.state);
             let duration = self.duration;
+            let interval = self.frame_interval;
             state.tick = Some(widget.add_tick_callback(move |widget, clock| {
                 let mut state = shared.borrow_mut();
                 let now = clock.frame_time();
@@ -61,7 +82,7 @@ impl Motion {
                     widget.queue_draw();
                     return glib::ControlFlow::Break;
                 }
-                if now - state.drawn >= MOTION_FRAME_US {
+                if now - state.drawn >= interval {
                     state.drawn = now;
                     widget.queue_draw();
                 }
@@ -71,6 +92,10 @@ impl Motion {
     }
 
     pub fn progress(&self) -> f64 {
+        ease_out(self.linear_progress())
+    }
+
+    pub(crate) fn linear_progress(&self) -> f64 {
         let state = self.state.borrow();
         if state.tick.is_none() {
             return 1.0;
@@ -80,11 +105,11 @@ impl Motion {
             .filter(WidgetExt::is_mapped)
             .and_then(|widget| widget.frame_clock())
             .map_or(1.0, |clock| {
-                ease_out((clock.frame_time() - state.started) as f64 / self.duration as f64)
+                ((clock.frame_time() - state.started) as f64 / self.duration as f64).clamp(0., 1.)
             })
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         let tick = self.state.borrow_mut().tick.take();
         if let Some(tick) = tick {
             tick.remove();
@@ -167,7 +192,7 @@ impl HistoryGraph {
             scale_text: None,
             scale_labels: [None, None],
             limits: None,
-            slide: Motion::new(&widget, 300_000),
+            slide: Motion::new(&widget, 360_000),
             shown: (f64::NAN, f64::NAN),
             from: (f64::NAN, f64::NAN),
             curve_x: [0.0; HISTORY_LEN],
@@ -334,6 +359,8 @@ impl HistoryState {
     fn draw(&mut self, widget: &gtk::DrawingArea, cr: &cairo::Context, theme: &ThemeColors) {
         let w = f64::from(widget.allocated_width());
         let h = f64::from(widget.allocated_height());
+        rounded_rect(cr, 0., 0., w, h, 10.);
+        cr.clip();
         set_rgb(cr, theme.get_role("g-bg"), 1.0);
         let _ = cr.paint();
         set_rgb(cr, theme.get_role("g-grid"), 1.0);
@@ -344,7 +371,7 @@ impl HistoryState {
             cr.line_to(w, y);
         }
         let _ = cr.stroke();
-        if self.count < 2 {
+        if self.count == 0 {
             return;
         }
         let Some((mut top, mut bottom)) = self.range() else {
@@ -399,9 +426,13 @@ impl HistoryState {
                     } else {
                         cr.new_path();
                         cr.move_to(x, y);
-                        first = Some(x);
+                        first = Some((i, x, y));
                     }
-                } else if let Some(start) = first.take() {
+                } else if let Some((index, start, y)) = first.take() {
+                    if i == index + 1 {
+                        draw_sample(cr, color, start, y);
+                        continue;
+                    }
                     set_rgb(cr, color, 1.0);
                     if self.fill {
                         let _ = cr.stroke_preserve();
@@ -431,7 +462,7 @@ impl HistoryState {
                     let value = self.at(series, i);
                     let index = i;
                     i += 1;
-                    if value.is_nan() {
+                    if !value.is_finite() {
                         if n > 0 {
                             break;
                         }
@@ -448,6 +479,7 @@ impl HistoryState {
                 let ys = &self.curve_y[..n];
                 last = Some((xs[n - 1], ys[n - 1]));
                 if n == 1 {
+                    draw_sample(cr, color, xs[0], ys[0]);
                     continue;
                 }
                 if self.fill {
@@ -491,6 +523,15 @@ impl HistoryState {
             }
         }
     }
+}
+
+// A segment without a neighbour has no stroke or area. Keep the
+// reading visible without drawing a line across a sampling gap.
+fn draw_sample(cr: &cairo::Context, color: gdk::RGBA, x: f64, y: f64) {
+    cr.new_path();
+    set_rgb(cr, color, 1.);
+    cr.arc(x, y, 2., 0., 2. * PI);
+    let _ = cr.fill();
 }
 
 struct Plot {
@@ -579,7 +620,7 @@ impl PieGraph {
         area.set_size_request(-1, 320);
         let state = Rc::new(RefCell::new(PieState {
             theme,
-            morph: Motion::new(&area, 400_000),
+            morph: Motion::new(&area, 480_000),
             slices: Vec::new(),
             share_from: Vec::new(),
             share_to: Vec::new(),
@@ -860,9 +901,9 @@ impl ColorChip {
             } else {
                 theme.get_role(&role)
             };
-            let radius = if theme.upgraded { 3.0 } else { 0.0 };
             let width = f64::from(area.allocated_width());
             let height = f64::from(area.allocated_height());
+            let radius = width.min(height) * 0.5;
             set_rgb(cr, color, 1.0);
             rounded_rect(cr, 0.0, 0.0, width, height, radius);
             let _ = cr.fill();

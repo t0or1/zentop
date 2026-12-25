@@ -1,12 +1,10 @@
 /* EVA-01 */
-@define-color zt_bg #150E27;
-@define-color zt_accent #B78AFF;
-@define-color zt_signal #A4F566;
-
-@define-color zt_ink mix(@zt_accent, white, 0.84);
-@define-color zt_idle mix(@zt_bg, @zt_ink, 0.58);
-@define-color zt_selected mix(@zt_bg, @zt_accent, 0.58);
-@define-color zt_strip mix(@zt_bg, black, 0.32);
-@define-color zt_shadow alpha(black, 0.30);
+@define-color zt_bg #181224;
+@define-color zt_accent #C5A2FF;
+@define-color zt_signal #FF95CF;
+@define-color zt_ink mix(@zt_accent, white, 0.91);
+@define-color zt_panel mix(@zt_bg, @zt_ink, 0.056);
+@define-color zt_selected mix(@zt_bg, @zt_accent, 0.52);
+@define-color zt_shadow alpha(black, 0.24);
 
 @import url("common/performance.css");

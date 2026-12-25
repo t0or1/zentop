@@ -51,9 +51,9 @@ The design system lives in `DESIGN.md`.
 * **COMPACT** reduces the window to CPU, RAM and two small graphs. It uses the header readings every two seconds and skips process scans. **PIN** requests always-on-top placement where supported. **RESTORE** returns to the previous view.
 * **HUD** creates optional MangoHud profiles for individual games. See [Gaming overlay](#gaming-overlay).
 * **File Systems:** A partition table, plus a WizTree-style treemap or pie of any disk. Sizes are disk usage like `du`, scanned on several threads.
-* **Themes:** Browse **Dark** (Default, EVA-01, MAGI, EVA-00 and EVA-02) or **Light** (Pastel Pink). Choose Performance or Upgraded independently. A theme only takes effect when you select its row. The swatches show the background and two accents.
-    * **Performance:** flat and still, the cheapest to draw. This is the default.
-    * **Upgraded:** the same palette with depth and motion: lit surfaces, glowing meters, transitions, curved graphs that scroll, and charts and bars that ease between values. Animations only run when something changes.
+* **Themes:** Browse **Dark** (DEFAULT — GitHub Dark, EVA-01, MAGI, EVA-00, EVA-02, Dracula, Tokyo Night and Everforest) or **Light** (PASTEL PINK, Solarized Light, Catppuccin Latte and GitHub Light). Choose Performance or Upgraded independently. A theme only takes effect when you select its row. The swatches show the background and two accents.
+    * **Performance:** flat panels, pill tabs and instant updates. DEFAULT — GitHub Dark in Performance mode is the default.
+    * **Upgraded:** a sliding selection pill, a brief highlight on theme changes, sliding subpages and smooth charts. Animations stay on inside ZENTOP even when desktop animations are disabled. Select a Performance theme for instant updates.
 * **Right-click menu on a process:**
     * Pin to Top
     * End / Kill / Stop / Continue

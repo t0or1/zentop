@@ -114,18 +114,16 @@ fn gtk_helpers_keep_the_layout_typography_and_transitions() {
     ctx.add_stack(&sub);
     assert_eq!(top.transition_type(), None);
     assert_eq!(sub.transition_type(), None);
-    ctx.theme.borrow_mut().upgraded = true;
-    ctx.apply_motion_all();
+    ctx.set_upgraded(true);
     assert_eq!(
         (top.transition_type(), top.transition_duration()),
-        (Crossfade, 160)
+        (Crossfade, 280)
     );
     assert_eq!(
         (sub.transition_type(), sub.transition_duration()),
-        (SlideLeftRight, 220)
+        (SlideLeftRight, 320)
     );
-    ctx.theme.borrow_mut().upgraded = false;
-    ctx.apply_motion_all();
+    ctx.set_upgraded(false);
     assert_eq!(top.transition_type(), None);
     assert_eq!(sub.transition_type(), None);
     // SAFETY: the window is local and no code accesses it after destruction.

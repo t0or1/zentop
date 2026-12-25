@@ -32,7 +32,7 @@ impl Legend {
         let mut rows = Vec::with_capacity(count);
         for i in 0..count {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            row.style_context().add_class("zt-theme-row");
+            row.style_context().add_class("zt-legend-row");
             let chip = ColorChip::for_role(ctx.theme.clone(), SERIES[i % SERIES.len()], 10);
             let name = ui::label("", "props-value", 0.0);
             name.set_ellipsize(pango::EllipsizeMode::End);
@@ -101,7 +101,7 @@ impl Legend {
     }
 }
 
-const BAR_DURATION_US: i64 = 280_000;
+const BAR_DURATION_US: i64 = 380_000;
 const FRACTION_TOLERANCE: f64 = 0.001;
 
 pub struct EasedBar {
@@ -144,7 +144,10 @@ impl EasedBar {
         }
         state.to = value;
 
-        let clock = if self.theme.borrow().upgraded && self.bar.is_mapped() {
+        let clock = if self.theme.borrow().upgraded
+            && self.bar.is_mapped()
+            && crate::graphs::animations_enabled(&self.bar)
+        {
             self.bar.frame_clock()
         } else {
             None

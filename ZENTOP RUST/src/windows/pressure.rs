@@ -20,6 +20,7 @@ impl Pressure {
             line.pack_start(&field, true, true, 0);
             fields.push(field);
         }
+        expander.style_context().add_class("zt-island");
         expander.add(&line);
         parent.pack_start(&expander, false, false, 0);
         Some(Self {

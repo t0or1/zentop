@@ -82,7 +82,7 @@ pub struct SensorsPage {
 impl SensorsPage {
     pub fn new(ctx: Rc<AppContext>, hub: Rc<RefCell<SensorHub>>, kind: SensorKind) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        ui::margins(&root, 20, 20, 16, 20);
+        ui::margins(&root, 12, 12, 12, 12);
         let title = match kind {
             SensorKind::Power => "POWER DRAW  ·  LAST 60 S",
             SensorKind::Temp => "TEMPERATURE  ·  LAST 60 S",
@@ -108,6 +108,7 @@ impl SensorsPage {
         let scroller = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         scroller.set_vexpand(true);
         scroller.add(&view);
+        scroller.style_context().add_class("zt-table");
         root.pack_start(&scroller, true, true, 0);
 
         let empty = ui::label("", "bar-label", 0.0);
