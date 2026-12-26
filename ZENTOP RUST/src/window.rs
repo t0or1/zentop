@@ -139,6 +139,8 @@ impl ZentopWindow {
             ui::margins(&header, 12, 12, 12, 0);
             header.pack_start(&title, false, false, 0);
             let stack = gtk::Stack::new();
+            // A lazily loaded page must not impose its height on the other pages.
+            stack.set_vhomogeneous(false);
             ctx.add_stack(&stack);
             let switcher = gtk::StackSwitcher::new();
             switcher.set_stack(Some(&stack));

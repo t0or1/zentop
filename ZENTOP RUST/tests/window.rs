@@ -40,10 +40,12 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
         .child_by_name("processes")
         .and_downcast::<gtk::Box>()
         .unwrap();
-    let scroller = processes.children()[1]
+    let scroller = processes.children()[2]
         .clone()
         .downcast::<gtk::ScrolledWindow>()
         .unwrap();
+    assert!(!scroller.is_overlay_scrolling());
+    assert!(!stack.is_vhomogeneous());
     let table = scroller.child().and_downcast::<gtk::TreeView>().unwrap();
     let model = table.model().unwrap();
     let toolbar = processes.children()[0]
@@ -180,6 +182,10 @@ fn window_loads_tabs_on_demand_and_applies_themes_in_place() {
         assert!(placeholder.children().is_empty());
         stack.set_visible_child_name(id);
         assert_eq!(placeholder.children().len(), 1);
+        assert!(
+            widget.preferred_height().0 <= 540,
+            "{id} needs too much height"
+        );
     }
 
     stack.set_visible_child_name("resources");

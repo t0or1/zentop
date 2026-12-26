@@ -72,9 +72,13 @@ fn restores_cache_keeps_selection_and_finishes_scans_on_the_gtk_thread() {
     let legend_scroll: gtk::ScrolledWindow = child(&pie, 1);
     let viewport: gtk::Viewport = child(&legend_scroll, 0);
     let legend: gtk::Box = child(&viewport, 0);
-    assert!(treemap.is_visible() && !pie.is_visible() && !cancel.is_visible());
+    assert!(!treemap.is_visible() && !pie.is_visible() && !cancel.is_visible());
+    assert!(!charts.is_visible());
 
     tab.refresh();
+    assert!(charts.is_visible());
+    assert!(treemap.is_visible() && !pie.is_visible());
+    assert!(treemap.height_request() <= 150);
     let selection = view.selection();
     let first = gtk::TreePath::from_indicesv(&[0]);
     assert!(selection.path_is_selected(&first));

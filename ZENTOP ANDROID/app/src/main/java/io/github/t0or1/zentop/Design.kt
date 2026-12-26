@@ -10,6 +10,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -58,16 +59,37 @@ fun TabStrip(tabs: List<String>, page: String, select: (String) -> Unit) {
     val upgraded = LocalUpgraded.current
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
-    val minWidth = remember(measure, density, tabs) {
+    val minimum = remember(measure, density, tabs) {
         val style = TextStyle(fontFamily = inter, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-        with(density) { tabs.maxOf { measure.measure(it, style).size.width }.toDp() + 4.dp }
+        with(density) {
+            tabs.map { maxOf(48.dp.roundToPx(), measure.measure(it, style).size.width + 4.dp.roundToPx()) }
+        }
     }
+    val scroll = rememberScrollState()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val slot = maxWidth / tabs.size
-        val width = maxOf(slot, minWidth, 48.dp)
-        val fontSize = if (slot >= minWidth * 1.15f) 12 else 11
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()) {
-            for (tab in tabs) {
+        val available = constraints.maxWidth
+        val widest = minimum.max() * tabs.size
+        val fontSize = if (available >= widest * 1.15f) 12 else 11
+        // Preserve equal slots where possible. Split leftover pixels without rounding past the edge.
+        val widths = remember(available, minimum) {
+            val equal = available >= widest
+            val extra = if (equal) available else (available - minimum.sum()).coerceAtLeast(0)
+            minimum.mapIndexed { i, width ->
+                (if (equal) 0 else width) + extra / tabs.size + if (i < extra % tabs.size) 1 else 0
+            }
+        }
+        Row(Modifier.fillMaxWidth().drawWithContent {
+            drawContent()
+            val mark = 2.dp.toPx()
+            val middle = size.height / 2f
+            fun edge(x: Float) {
+                drawLine(p.accent, Offset(x, middle - 8.dp.toPx()), Offset(x, middle + 8.dp.toPx()), mark)
+            }
+            if (scroll.canScrollBackward) edge(mark / 2)
+            if (scroll.canScrollForward) edge(size.width - mark / 2)
+        }.horizontalScroll(scroll).selectableGroup()) {
+            for ((index, tab) in tabs.withIndex()) {
+                val width = with(density) { widths[index].toDp() }
                 val selected = tab == page
                 val highlight = if (selected && upgraded) Modifier.background(
                     Brush.verticalGradient(listOf(Color.Transparent, p.accent.copy(alpha = .17f)))

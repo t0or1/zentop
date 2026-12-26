@@ -3,6 +3,7 @@ use gtk::{cairo, gdk, glib, pango, prelude::*};
 use std::{cell::RefCell, f64::consts::PI, rc::Rc};
 
 pub const MOTION_FRAME_US: i64 = 33_000;
+pub(crate) const TX_DASH: &[f64] = &[6.0, 5.0];
 pub const HISTORY_LEN: usize = 60;
 pub const SERIES: [&str; 8] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"];
 
@@ -411,6 +412,9 @@ impl HistoryState {
     fn draw_lines(&self, cr: &cairo::Context, theme: &ThemeColors, points: &Plot) {
         for (series, role) in self.roles.iter().enumerate() {
             let color = theme.get_role(role);
+            if role == "g-tx" {
+                cr.set_dash(TX_DASH, 0.0);
+            }
             cr.set_line_width(1.5);
             let mut first = None;
             for i in 0..=self.count {
@@ -446,6 +450,9 @@ impl HistoryState {
                     }
                 }
             }
+            if role == "g-tx" {
+                cr.set_dash(&[], 0.0);
+            }
         }
     }
 
@@ -454,6 +461,9 @@ impl HistoryState {
         cr.set_line_cap(cairo::LineCap::Round);
         for (series, role) in self.roles.iter().enumerate() {
             let color = theme.get_role(role);
+            if role == "g-tx" {
+                cr.set_dash(TX_DASH, 0.0);
+            }
             let mut i = 0;
             let mut last = None;
             while i < self.count {
@@ -520,6 +530,9 @@ impl HistoryState {
                 set_rgb(cr, color, 1.0);
                 cr.arc(x, y, 3.0, 0.0, 2.0 * PI);
                 let _ = cr.fill();
+            }
+            if role == "g-tx" {
+                cr.set_dash(&[], 0.0);
             }
         }
     }

@@ -39,6 +39,22 @@ class DashboardTest {
     }
 
     @Test @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
+    fun narrowStripFitsWithoutScrolling() {
+        val right = ui.onRoot().fetchSemanticsNode().boundsInRoot.right
+        val names = listOf("RESOURCES", "APPS", "PROCESSES", "FILES", "THEMES")
+        for (name in names) {
+            val tab = ui.onNodeWithText(name).assertIsDisplayed()
+            tab.assertWidthIsAtLeast(androidx.compose.ui.unit.Dp(48f))
+            Assert.assertTrue(tab.fetchSemanticsNode().boundsInRoot.right <= right)
+        }
+        ui.onNodeWithText("THEMES").performClick()
+        ui.onNodeWithText("RENDERING").assertIsDisplayed()
+        capture("compact-tabs")
+        ui.onNodeWithText("RESOURCES").performClick()
+        ui.onNodeWithText("MEMORY").assertIsDisplayed()
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi", fontScale = 1.6f)
     fun narrowStripKeepsBothEndsReachable() {
         tab("THEMES")
         ui.onNodeWithText("RENDERING").assertIsDisplayed()
@@ -70,7 +86,8 @@ class DashboardTest {
         ui.onNodeWithText("Open usage access").assertIsDisplayed()
         tab("PROCESSES")
         ui.onNodeWithText("Connect Shizuku").performClick()
-        ui.onNodeWithText("Start Shizuku first").assertExists()
+        ui.onNodeWithText("Start Shizuku first").assertIsDisplayed()
+        capture("connection")
         tab("FILES")
         ui.onNodeWithText("Manage storage").assertIsDisplayed()
         ui.onNodeWithText("Choose folder").performScrollTo().assertIsDisplayed()

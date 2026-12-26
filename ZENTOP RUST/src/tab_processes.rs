@@ -220,6 +220,8 @@ struct Inner {
     view: gtk::TreeView,
     columns: Vec<gtk::TreeViewColumn>,
     search: gtk::SearchEntry,
+    no_matches: gtk::Box,
+    match_hint: gtk::Label,
     count: gtk::ToggleButton,
     config: AppConfig,
     restoring: Cell<bool>,
@@ -337,6 +339,8 @@ impl ProcessesTab {
                 view,
                 columns,
                 search,
+                no_matches: gtk::Box::new(gtk::Orientation::Horizontal, 12),
+                match_hint: ui::label("", "bar-label", 0.0),
                 count,
                 config,
                 restoring: Cell::default(),
@@ -367,8 +371,26 @@ impl ProcessesTab {
         inner.load_columns(&inner.config.process_table());
         inner.bind_filter(&inner.filter.borrow());
         inner.build_toolbar();
+        let notice = &inner.no_matches;
+        ui::margins(notice, 24, 24, 0, 10);
+        notice.pack_start(&inner.match_hint, false, false, 0);
+        let clear = ui::text_button("Clear search");
+        let search = inner.search.downgrade();
+        clear.connect_clicked(move |_| {
+            if let Some(search) = search.upgrade() {
+                search.set_text("");
+                search.grab_focus();
+            }
+        });
+        notice.pack_start(&clear, false, false, 0);
+        notice.show_all();
+        notice.set_no_show_all(true);
+        notice.hide();
+        inner.root.pack_start(notice, false, false, 0);
         inner.connect_table();
         let scroller = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        // Keep the horizontal scrollbar discoverable even without pointer motion.
+        scroller.set_overlay_scrolling(false);
         scroller.set_vexpand(true);
         scroller.style_context().add_class("zt-table");
         ui::margins(&scroller, 12, 12, 0, 12);

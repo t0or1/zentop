@@ -17,6 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -178,10 +181,14 @@ fun Processes(app: Zentop) {
         else app.prefs.edit { putBoolean("advanced", true) }
     }
     Column {
-        Section("SHIZUKU", state)
+        Section("SHIZUKU", if (state == "ON") "ON" else "OFF")
         if (state != "ON") {
             Hint("Live processes require the optional Shizuku service. Access is read-only. Apps shows recent usage without Shizuku.")
             Choice("Connect Shizuku", true) { bridge.connect() }
+            if (state != "OFF") {
+                Label(state, Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    LocalColors.current.accent, 13, bold = true, lines = 3)
+            }
             return@Column
         }
         Controls {

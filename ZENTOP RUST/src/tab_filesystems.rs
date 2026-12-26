@@ -39,6 +39,7 @@ struct Inner {
     cancel: gtk::Button,
     spinner: gtk::Spinner,
     status: gtk::Label,
+    charts: gtk::Box,
     treemap: TreemapGraph,
     pie_box: gtk::Box,
     pie: PieGraph,
@@ -98,11 +99,13 @@ impl FilesystemsTab {
         charts.style_context().add_class("zt-island");
         charts.set_vexpand(true);
         let treemap = TreemapGraph::new(ctx.theme.clone());
+        treemap.widget().set_height_request(132);
         treemap.widget().set_vexpand(true);
         charts.pack_start(treemap.widget(), true, true, 0);
         let pie_box = gtk::Box::new(gtk::Orientation::Horizontal, 24);
         pie_box.set_vexpand(true);
         let pie = PieGraph::new(ctx.theme.clone());
+        pie.widget().set_height_request(132);
         pie.widget().set_hexpand(true);
         pie.widget().set_vexpand(true);
         pie_box.pack_start(pie.widget(), true, true, 0);
@@ -116,6 +119,9 @@ impl FilesystemsTab {
         pie_box.set_no_show_all(true);
         pie_box.hide();
         charts.pack_start(&pie_box, true, true, 0);
+        charts.show_all();
+        charts.set_no_show_all(true);
+        charts.hide();
         root.pack_start(&charts, true, true, 0);
 
         let inner = Rc::new(Inner {
@@ -127,6 +133,7 @@ impl FilesystemsTab {
             cancel,
             spinner,
             status,
+            charts,
             treemap,
             pie_box,
             pie,
@@ -435,6 +442,7 @@ impl Inner {
     }
 
     fn show_entries(&self, entries: &[ScanEntry], item_count: usize) {
+        self.charts.set_visible(!entries.is_empty());
         let (top, tail) = entries.split_at(entries.len().min(TOP_N));
         let mut shown = top.to_vec();
         let others = tail

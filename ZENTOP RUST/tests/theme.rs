@@ -142,6 +142,7 @@ fn check_palette(id: &str, context: &gtk::StyleContext, colors: &ThemeColors) {
         );
     };
     let bg = colors.get_role("bg");
+    assert_eq!(named("placeholder_text_color"), named("zt_dim"));
     let graph = colors.get_role("g-bg");
     for (name, role) in [
         ("zt_bg", "bg"),

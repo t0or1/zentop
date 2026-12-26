@@ -82,7 +82,11 @@ impl PieTab {
         });
         pie.connect_slice(go.clone());
         let legend = Legend::build(ctx, TOP_N + 1, Some(go));
-        side.pack_start(legend.widget(), false, false, 0);
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_propagate_natural_height(true);
+        scroll.add(legend.widget());
+        side.pack_start(&scroll, false, true, 0);
         side.pack_start(
             &ui::label(
                 "Select a slice or name to find its process.",

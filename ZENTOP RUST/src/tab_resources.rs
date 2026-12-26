@@ -277,7 +277,9 @@ impl GeneralPage {
         rx_label.set_attributes(Some(&ctx.tnum));
         rx_label.set_margin_end(18);
         net_row.pack_end(&tx_label, false, false, 0);
+        net_row.pack_end(&network_key(true), false, false, 0);
         net_row.pack_end(&rx_label, false, false, 0);
+        net_row.pack_end(&network_key(false), false, false, 0);
         let net_graph = HistoryGraph::new(ctx.theme.clone(), ["g-rx", "g-tx"], 1.0, true, 104);
         net_graph.set_scale_text(fmt::rate);
         network.pack_start(net_graph.widget(), false, false, 0);
@@ -399,6 +401,31 @@ impl GeneralPage {
             graph.widget().queue_draw();
         }
     }
+}
+
+fn network_key(sent: bool) -> gtk::DrawingArea {
+    let sample = gtk::DrawingArea::new();
+    sample.set_width_request(28);
+    sample.set_margin_end(6);
+    sample.style_context().add_class(if sent {
+        "net-sent-label"
+    } else {
+        "net-recv-label"
+    });
+    sample.connect_draw(move |widget, cr| {
+        let color = widget.style_context().color(widget.state_flags());
+        cr.set_source_rgb(color.red(), color.green(), color.blue());
+        cr.set_line_width(2.0);
+        if sent {
+            cr.set_dash(crate::graphs::TX_DASH, 0.0);
+        }
+        let mid = f64::from(widget.allocated_height() / 2);
+        cr.move_to(0.0, mid);
+        cr.line_to(f64::from(widget.allocated_width()), mid);
+        let _ = cr.stroke();
+        gtk::glib::Propagation::Proceed
+    });
+    sample
 }
 
 fn build_core_rows(ctx: &AppContext, grid: &gtk::FlowBox, ids: &[usize]) -> Vec<CoreRow> {

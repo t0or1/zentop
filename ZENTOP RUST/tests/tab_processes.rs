@@ -45,7 +45,9 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     let search = bar[2].downcast_ref::<gtk::SearchEntry>().unwrap();
     let count = bar[3].downcast_ref::<gtk::ToggleButton>().unwrap();
     let pause = bar[4].downcast_ref::<gtk::ToggleButton>().unwrap();
-    let view = root[1]
+    let notice = root[1].downcast_ref::<gtk::Box>().unwrap();
+    assert!(!notice.is_visible());
+    let view = root[2]
         .downcast_ref::<gtk::ScrolledWindow>()
         .unwrap()
         .child()
@@ -207,9 +209,20 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
         count.label().as_deref(),
         Some("0 matches  ·  CPU 0.0%  ·  Σ RSS 0B")
     );
+    assert!(notice.is_visible());
+    notice.children()[1]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    assert!(search.text().is_empty());
+    assert!(!notice.is_visible());
     set_search(search, "22");
+    assert!(notice.is_visible());
+    tab.widget().hide();
     assert!(pids(&view).is_empty());
     set_search(search, "pid:22");
+    tab.widget().show();
+    assert!(!notice.is_visible());
     assert_eq!(pids(&view), [22]);
     count.set_active(false);
     set_search(search, "  bRaVo ");
@@ -284,7 +297,18 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     let branch = path(&[3]);
     assert!(view.row_expanded(&branch));
     assert!(view.collapse_row(&branch));
+    set_search(search, "pid:bad");
+    assert!(notice.is_visible());
+    assert_eq!(
+        notice.children()[0]
+            .downcast_ref::<gtk::Label>()
+            .unwrap()
+            .text(),
+        "No matches in tree"
+    );
+    assert_eq!(pids(&view), [44, 33, 55, 11]);
     set_search(search, "pid:22");
+    assert!(!notice.is_visible());
     assert_eq!(selected(&view), Some(22));
     assert!(view.row_expanded(&branch));
     set_search(search, "user:bob");
@@ -437,7 +461,7 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
         panic!("unexpected scan during construction")
     });
     assert!(restored.gpu_memory_enabled());
-    let restored_view = restored.widget().children()[1]
+    let restored_view = restored.widget().children()[2]
         .downcast_ref::<gtk::ScrolledWindow>()
         .unwrap()
         .child()
@@ -497,7 +521,7 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     assert_eq!(settings.get_theme(), "eva01");
     assert_eq!(requests.get(), old_requests);
     let reloaded = ProcessesTab::with_config(ctx, settings, || panic!("unexpected request"));
-    let view2 = reloaded.widget().children()[1]
+    let view2 = reloaded.widget().children()[2]
         .downcast_ref::<gtk::ScrolledWindow>()
         .unwrap()
         .child()
@@ -538,13 +562,13 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
         .filter_map(|w| w.downcast_ref::<gtk::ToggleButton>())
         .find(|b| b.label().as_deref() == Some("HISTORY"))
         .unwrap();
-    assert!(!root[2].is_visible());
+    assert!(!root[3].is_visible());
     history.set_active(true);
-    assert!(root[2].is_visible());
+    assert!(root[3].is_visible());
     pause.set_active(false);
     set_search(search, "pid:11");
     tab.apply(rows(19.9));
-    let panel = root[2].downcast_ref::<gtk::Box>().unwrap().children();
+    let panel = root[3].downcast_ref::<gtk::Box>().unwrap().children();
     let detail = panel[1].downcast_ref::<gtk::Label>().unwrap();
     assert!(detail.text().contains("Zebra  #33"));
     assert!(detail.text().contains("Alpha  #11"));
@@ -553,7 +577,7 @@ fn processes_tab_keeps_flat_slots_and_tree_interactions() {
     tab.apply(replaced);
     assert!(detail.text().contains("(ended)"));
     history.set_active(false);
-    assert!(!root[2].is_visible());
+    assert!(!root[3].is_visible());
     set_search(search, "");
     tree.set_active(true);
     let mut pair = rows(1.);

@@ -245,6 +245,20 @@ impl Inner {
         } else {
             summary.matches
         };
+        let empty = searching && matches == 0;
+        if empty {
+            super::ui::set_text(
+                &self.match_hint,
+                if self.tree_mode.get() {
+                    "No matches in tree"
+                } else {
+                    "No matching processes"
+                },
+            );
+        }
+        if self.no_matches.get_visible() != empty {
+            self.no_matches.set_visible(empty);
+        }
         let key = (matches, searching, expanded);
         if self.last_count.replace(Some(key)) == Some(key) && !expanded {
             return;
