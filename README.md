@@ -4,7 +4,7 @@ A native desktop system monitor written in Rust with GTK3. On Linux it reads `/p
 
 [Download ZENTOP for Linux, Windows or Android](https://github.com/t0or1/zentop/releases/latest).
 
-* **Linux x86_64** — Extract the tar.gz archive and run `bash install.sh` from the extracted directory.
+* **Linux x86_64** — Extract the tar.gz archive and run `bash install.sh` from the extracted directory. Arch Linux and CachyOS also support a [native package](#arch-linux-and-cachyos).
 * **[Windows 10/11 x64](ZENTOP%20RUST/WINDOWS.md)** — Run the portable EXE or install the MSI for a Start menu shortcut. The Windows alpha shares the desktop UI and themes. Tested under Wine, pending native Windows validation.
 * **[Android 10+](ZENTOP%20ANDROID/README.md)** — Install the signed alpha APK. Shizuku is optional for live process data.
 
@@ -96,6 +96,29 @@ bash install.sh
 
 Open **zentop** from the application menu. Run `bash install.sh --uninstall` to remove the per-user installation and keep your settings.
 
+### Arch Linux and CachyOS
+
+The native x86_64 package uses the same Rust and GTK 3 desktop app on Arch Linux, CachyOS and compatible Arch derivatives. Close ZENTOP first. If switching from a per-user install, run `bash install.sh --uninstall` from the old bundle to remove the local launcher that takes precedence over the system one. Your preferences stay in `~/.config/system-monitor-pp`.
+
+From the folder containing the package, install it with pacman. Adjust the filename to match your build.
+
+```bash
+sudo pacman -U ./zentop-0.101.5-1-x86_64.pkg.tar.zst
+```
+
+To build and install from a checkout, run these commands at the repository root as a regular user on an up-to-date Arch system.
+
+```bash
+sudo pacman -S --needed base-devel
+bash release-arch.sh --install
+```
+
+Run `bash release-arch.sh` to build without installing. Both modes use makepkg, including GTK tests under Xvfb. To prepare the build on another Linux distribution, run `bash release-arch.sh --source-only`, copy the generated `PKGBUILD` and source tarball from `dist/arch/` to an empty folder on Arch, and run `makepkg -si` there. Cargo downloads the locked dependencies during preparation.
+
+Launch **zentop** from the menu or run `zentop`. The package includes all themes and bundled fonts. MangoHud and NVIDIA monitoring use the optional `mangohud` and `nvidia-utils` packages. Sensor readings depend on your hardware, drivers and permissions.
+
+For optional [RAPL access](#rapl-power-readings-cpu-package-cores-dram), use `bash /usr/share/zentop/install.sh --rapl`. If enabled, undo it with `bash /usr/share/zentop/install.sh --remove-rapl` before uninstalling with `sudo pacman -R zentop`.
+
 ## Build from source
 
 Build with Rust 1.92 or newer and the GTK 3.24 and Fontconfig development libraries. On Debian, Ubuntu or Linux Mint, install `libgtk-3-dev` and `libfontconfig-dev`. On Arch or CachyOS, install `gtk3` and `fontconfig`.
@@ -141,7 +164,8 @@ zentop/
 ├── themes/         Performance and Upgraded stylesheets
 ├── fonts/          Inter (SIL OFL)
 ├── install.sh      per-user installation and RAPL options
-└── release.sh      builds a Linux binary archive and checksum
+├── release.sh      builds a Linux binary archive and checksum
+└── release-arch.sh builds the native Arch package from packaging/arch/PKGBUILD.in
 ```
 
 Settings live in `~/.config/system-monitor-pp/`.

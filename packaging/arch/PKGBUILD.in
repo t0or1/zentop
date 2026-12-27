@@ -1,0 +1,58 @@
+# Generated from the local Linux sources by release-arch.sh.
+pkgname=zentop
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Native GTK 3 system monitor for processes, sensors, GPUs and disk usage'
+arch=('x86_64')
+url='https://github.com/t0or1/zentop'
+license=('GPL-3.0-only' 'OFL-1.1')
+depends=('cairo' 'fontconfig' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'hwdata' 'libgcc' 'pango' 'xdg-utils')
+makedepends=('cargo' 'desktop-file-utils')
+checkdepends=('xorg-server-xvfb' 'xorg-xauth')
+optdepends=('mangohud: in-game overlay using ZENTOP profiles'
+            'nvidia-utils: NVIDIA GPU monitoring through NVML'
+            'sudo: optional RAPL access setup')
+options=('!debug')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+prepare() {
+    cd "$pkgname-$pkgver/ZENTOP RUST"
+    cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+build() {
+    cd "$pkgname-$pkgver/ZENTOP RUST"
+    # Save the system binary before cargo test builds the relocatable variant.
+    ZENTOP_SYSTEM_INSTALL=1 cargo build --release --frozen --target-dir target
+    cp target/release/zentop ../zentop
+    [[ $(target/release/zentop --version) == "zentop $pkgver" ]]
+}
+
+check() {
+    cd "$pkgname-$pkgver/ZENTOP RUST"
+    # Keep the GTK tests away from the builder's settings and desktop session.
+    local home="$srcdir/test-home"
+    mkdir -p "$home"
+    export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+    export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache"
+    export GSETTINGS_BACKEND=memory GDK_BACKEND=x11 NO_AT_BRIDGE=1 LC_ALL=C.UTF-8
+    unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
+    xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' \
+        cargo test --release --frozen --target-dir target -- --include-ignored --test-threads=1
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    local data="$pkgdir/usr/share/zentop"
+    install -Dm755 zentop "$pkgdir/usr/bin/zentop"
+    install -Dm644 -t "$data/themes" themes/*.css
+    install -Dm644 -t "$data/themes/common" themes/common/*.css
+    install -Dm644 -t "$data/themes/upgraded" themes/upgraded/*.css
+    install -Dm644 -t "$data/fonts" fonts/*.otf
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE fonts/OFL.txt
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+    install -Dm644 install.sh "$data/install.sh"
+    desktop-file-validate zentop.desktop
+    install -Dm644 -t "$pkgdir/usr/share/applications" zentop.desktop
+}

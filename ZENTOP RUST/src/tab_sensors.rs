@@ -333,6 +333,8 @@ impl SensorsPage {
         let hint = self.kind == SensorKind::Power && hub.rapl_locked;
         if hint {
             self.note.set_label(match SensorHub::rapl_setup() {
+                #[cfg(unix)]
+                RaplSetup::NotSetUp if crate::theme::system_install() => "RAPL counters require permission. To grant your user read access, run once: bash /usr/share/zentop/install.sh --rapl",
                 RaplSetup::NotSetUp => "RAPL counters (CPU package, cores, DRAM) are root-only since 2020, a fix for the PLATYPUS power side-channel. To read them as your user, run once in the zentop folder: bash install.sh --rapl",
                 RaplSetup::NeedsRelogin => "RAPL access is set up. Log out and back in (or reboot) so this session joins the rapl group.",
                 RaplSetup::NeedsApply => "You're in the rapl group but the counters are still locked. Reboot once, or run: sudo udevadm trigger --subsystem-match=powercap --action=add",

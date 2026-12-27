@@ -214,7 +214,18 @@ pub fn app_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
+// A system package owns /usr/share/zentop. Keep relocatable bundles and
+// Cargo builds independent of any system installation on the same machine.
+#[cfg(unix)]
+pub(crate) const fn system_install() -> bool {
+    option_env!("ZENTOP_SYSTEM_INSTALL").is_some()
+}
+
 fn asset_dir(name: &str) -> PathBuf {
+    #[cfg(unix)]
+    if system_install() {
+        return Path::new("/usr/share/zentop").join(name);
+    }
     let installed = app_dir().join(name);
     if installed.is_dir() {
         return installed;

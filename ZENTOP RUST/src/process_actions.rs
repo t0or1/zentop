@@ -418,8 +418,9 @@ impl ProcessActions {
         )
         .is_err()
         {
-            self.ctx
-                .show_error("Could not find 'xdg-open'. Install with: sudo apt install xdg-utils");
+            self.ctx.show_error(
+                "Could not launch 'xdg-open'. Check that the xdg-utils package is installed.",
+            );
         }
     }
 
