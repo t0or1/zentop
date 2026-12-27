@@ -1,111 +1,93 @@
 package io.github.t0or1.zentop
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-data class Palette(val name: String, val bg: Color, val accent: Color, val hot: Color) {
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.interaction.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.drawscope.*
+
+data class Palette(val name: String, val bg: Color, val accent: Color, val hot: Color, val description: String) {
     val light = bg.luminance() > .5
-    val ink = if (light) Color(0xff201528) else Color(0xfff4f5fc)
-    val muted = lerp(bg, ink, .67f)
-    val panel = lerp(bg, accent, .075f)
-    val rule = lerp(bg, accent, .23f)
+    val ink = if (light) lerp(hot, Color.Black, if (name == "PASTEL PINK") .73f else .86f)
+        else lerp(accent, Color.White, .91f)
+    val muted = lerp(bg, ink, .77f)
+    val panel = if (light) lerp(bg, Color.White, .8f) else lerp(bg, ink, .056f)
+    val surface = lerp(bg, ink, .09f)
+    val plot = lerp(panel, bg, .52f)
+    val rule = lerp(bg, ink, .155f)
+    val series by lazy { listOf(accent, hot, lerp(accent, ink, .45f), lerp(hot, ink, .45f),
+        lerp(accent, bg, .2f), lerp(hot, bg, .2f), lerp(accent, hot, .5f), muted) }
 }
+
+// The first six positions are persisted by earlier releases. Group them only for display.
 val palettes = listOf(
-    Palette("DEFAULT", Color(0xff0d1117), Color(0xffac94ff), Color(0xff55d9bd)),
-    Palette("EVA-01", Color(0xff150e27), Color(0xffb78aff), Color(0xffa4f566)),
-    Palette("MAGI", Color(0xff100d09), Color(0xffffbf46), Color(0xffff8056)),
-    Palette("EVA-00", Color(0xff0b1c30), Color(0xffffab5f), Color(0xff72d5ff)),
-    Palette("EVA-02", Color(0xff240f16), Color(0xffff7869), Color(0xffffd077)),
-    Palette("PASTEL PINK", Color(0xfffff2f7), Color(0xffb32362), Color(0xff7040a0))
+    Palette("DEFAULT — GitHub Dark", Color(0xff0C101A), Color(0xff98AEFF), Color(0xff5DE2C6), "Ink blue, periwinkle and seafoam."),
+    Palette("EVA-01", Color(0xff181224), Color(0xffC5A2FF), Color(0xffFF95CF), "Aubergine, lavender and rose."),
+    Palette("MAGI", Color(0xff18130F), Color(0xffFFBD78), Color(0xffADDE9A), "Espresso, apricot and sage."),
+    Palette("EVA-00", Color(0xff081B20), Color(0xff60E1D2), Color(0xff92BAFF), "Deep teal, turquoise and sky blue."),
+    Palette("EVA-02", Color(0xff200F1A), Color(0xffFF94A5), Color(0xffFFCF78), "Burgundy, coral and honey."),
+    Palette("PASTEL PINK", Color(0xffFFF2F7), Color(0xffA51D59), Color(0xff673598), "Blush, raspberry and plum."),
+    Palette("Dracula", Color(0xff191927), Color(0xffC49FFF), Color(0xff50FA7B), "Midnight, lilac and neon green."),
+    Palette("Tokyo Night", Color(0xff151622), Color(0xff8BB3FF), Color(0xffFF9E64), "Indigo, cornflower blue and apricot."),
+    Palette("Everforest", Color(0xff101F1B), Color(0xffB9DF80), Color(0xffEBA8D1), "Pine, sage and soft pink."),
+    Palette("Solarized Light", Color(0xffFDF6E3), Color(0xff00598F), Color(0xff9F3400), "Ivory, deep blue and burnt orange."),
+    Palette("Catppuccin Latte", Color(0xffEFF1F5), Color(0xff7026BE), Color(0xff006569), "Pearl gray, violet and petrol."),
+    Palette("GitHub Light", Color(0xffF6F8FA), Color(0xff0653B0), Color(0xff004E24), "Cool white, cobalt and forest green."),
 )
 val LocalColors = staticCompositionLocalOf { palettes.first() }
 val LocalUpgraded = staticCompositionLocalOf { false }
-private val inter = FontFamily(Font(R.font.inter), Font(R.font.inter_bold, FontWeight.Bold))
+internal val inter = FontFamily(Font(R.font.inter), Font(R.font.inter_bold, FontWeight.Bold))
+
+internal val island = RoundedCornerShape(16.dp)
 
 @Composable
-fun Modifier.panelSurface(tint: Color): Modifier {
+internal fun Modifier.panelSurface(tint: Color = LocalColors.current.accent): Modifier {
     val p = LocalColors.current
-    if (!LocalUpgraded.current) return background(p.panel)
-    val shape = RoundedCornerShape(10.dp)
-    return background(Brush.linearGradient(listOf(lerp(p.bg, tint, .15f), p.panel)), shape)
-        .border(1.dp, tint.copy(alpha = .24f), shape)
+    if (!LocalUpgraded.current) return background(p.panel, island)
+    val brush = remember(p, tint) { Brush.linearGradient(listOf(
+        lerp(p.panel, tint, .085f), p.panel, lerp(p.panel, p.hot, .035f))) }
+    return background(brush, island).border(1.dp, p.rule, island)
 }
 
 @Composable
-fun TabStrip(tabs: List<String>, page: String, select: (String) -> Unit) {
+internal fun Island(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().panelSurface().padding(horizontal = 14.dp, vertical = 12.dp),
+        content = content)
+}
+
+@Composable
+internal fun Modifier.focusRing(shape: Shape): Modifier {
     val p = LocalColors.current
-    val upgraded = LocalUpgraded.current
-    val measure = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val minimum = remember(measure, density, tabs) {
-        val style = TextStyle(fontFamily = inter, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-        with(density) {
-            tabs.map { maxOf(48.dp.roundToPx(), measure.measure(it, style).size.width + 4.dp.roundToPx()) }
-        }
-    }
-    val scroll = rememberScrollState()
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val available = constraints.maxWidth
-        val widest = minimum.max() * tabs.size
-        val fontSize = if (available >= widest * 1.15f) 12 else 11
-        // Preserve equal slots where possible. Split leftover pixels without rounding past the edge.
-        val widths = remember(available, minimum) {
-            val equal = available >= widest
-            val extra = if (equal) available else (available - minimum.sum()).coerceAtLeast(0)
-            minimum.mapIndexed { i, width ->
-                (if (equal) 0 else width) + extra / tabs.size + if (i < extra % tabs.size) 1 else 0
-            }
-        }
-        Row(Modifier.fillMaxWidth().drawWithContent {
-            drawContent()
-            val mark = 2.dp.toPx()
-            val middle = size.height / 2f
-            fun edge(x: Float) {
-                drawLine(p.accent, Offset(x, middle - 8.dp.toPx()), Offset(x, middle + 8.dp.toPx()), mark)
-            }
-            if (scroll.canScrollBackward) edge(mark / 2)
-            if (scroll.canScrollForward) edge(size.width - mark / 2)
-        }.horizontalScroll(scroll).selectableGroup()) {
-            for ((index, tab) in tabs.withIndex()) {
-                val width = with(density) { widths[index].toDp() }
-                val selected = tab == page
-                val highlight = if (selected && upgraded) Modifier.background(
-                    Brush.verticalGradient(listOf(Color.Transparent, p.accent.copy(alpha = .17f)))
-                ) else Modifier
-                Box(Modifier.width(width).heightIn(min = 48.dp).then(highlight)
-                    .selectable(selected, role = Role.Tab) { select(tab) }, contentAlignment = Alignment.Center) {
-                    Label(tab, color = if (selected) p.ink else p.muted, size = fontSize, bold = true)
-                    if (selected) {
-                        val line = if (upgraded) Modifier.background(Brush.horizontalGradient(listOf(p.accent, p.hot)))
-                            else Modifier.background(p.accent)
-                        Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).then(line))
-                    }
-                }
-            }
-        }
-    }
+    var focused by remember { mutableStateOf(false) }
+    return onFocusChanged { focused = it.isFocused }.then(
+        if (focused) Modifier.border(2.dp, p.accent, shape) else Modifier)
+}
+
+@Composable
+internal fun Modifier.press(source: MutableInteractionSource): Modifier {
+    val down by source.collectIsPressedAsState()
+    if (!LocalUpgraded.current) return if (down) background(LocalColors.current.rule, CircleShape) else this
+    val scale = animateFloatAsState(if (down) .94f else 1f, tween(if (down) 85 else 150), label = "Press")
+    return graphicsLayer { scaleX = scale.value; scaleY = scale.value }
 }
 
 @Composable
@@ -120,8 +102,8 @@ fun Label(value: String, modifier: Modifier = Modifier, color: Color = LocalColo
 @Composable
 fun Section(text: String, note: String = "") {
     val p = LocalColors.current
-    Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-        Label(text, Modifier.weight(1f), p.accent, 11, true, spacing = 1.3f)
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label(text, Modifier.weight(1f), p.accent, 11, true, spacing = .75f, lines = 2)
         if (note.isNotEmpty()) Label(note, color = p.muted, size = 11)
     }
 }
@@ -135,27 +117,28 @@ fun Rule() = Spacer(Modifier.fillMaxWidth().height(1.dp).background(LocalColors.
 @Composable
 fun Choice(label: String, selected: Boolean = false, action: () -> Unit) {
     val p = LocalColors.current
-    val motion = LocalUpgraded.current
-    val shape = RoundedCornerShape(if (motion) 8.dp else 4.dp)
-    val fill = if (motion && selected) Modifier.background(
-        Brush.horizontalGradient(listOf(p.accent, lerp(p.accent, p.hot, .55f))), shape
-    ) else Modifier.background(if (selected) p.accent else p.panel, shape)
-    Box(Modifier.heightIn(min = 48.dp).clickable(onClick = action).padding(end = 6.dp, top = 5.dp, bottom = 5.dp)
-        .then(fill)
-        .padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-        Label(label, color = if (selected) p.bg else p.ink, size = 12, bold = true)
+    val source = remember { MutableInteractionSource() }
+    val fill = if (LocalUpgraded.current && selected) Modifier.background(
+        remember(p) { Brush.horizontalGradient(listOf(p.accent, lerp(p.accent, p.hot, .32f))) }, CircleShape
+    ) else Modifier.background(if (selected) p.accent else p.surface, CircleShape)
+    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(CircleShape)
+        .clickable(source, indication = null, role = Role.Button, onClick = action)
+        .press(source).padding(vertical = 5.dp).then(fill)
+        .padding(horizontal = 13.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        Label(label, color = if (selected) p.bg else p.ink, size = 12, bold = true, lines = 2)
     }
 }
 
 @Composable
 fun Controls(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), content = content)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
 }
 
 @Composable
 fun PairRow(name: String, value: String, tint: Color = LocalColors.current.ink) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Label(name, Modifier.weight(1f), LocalColors.current.muted, 13)
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label(name, Modifier.weight(1f).padding(end = 4.dp), LocalColors.current.muted, 13, lines = 2)
         Label(value, color = tint, bold = true, size = 13)
     }
     Rule()
@@ -165,15 +148,49 @@ fun PairRow(name: String, value: String, tint: Color = LocalColors.current.ink) 
 fun Meter(label: String, value: String, fraction: Float?, tint: Color) {
     val p = LocalColors.current
     val target = (fraction ?: 0f).coerceIn(0f, 1f)
-    val pos = if (LocalUpgraded.current) animateFloatAsState(target, tween(350), label = label).value else target
-    Column(Modifier.fillMaxWidth().panelSurface(tint).padding(14.dp)) {
-        Label(label, color = p.muted, size = 11, bold = true, spacing = 1f)
-        Label(value, Modifier.padding(vertical = 7.dp), tint, 20, true)
-        Box(Modifier.fillMaxWidth().height(4.dp).background(p.rule)) {
-            val fill = if (LocalUpgraded.current) Modifier.background(
-                Brush.horizontalGradient(listOf(p.accent, p.hot))
-            ) else Modifier.background(tint)
-            Box(Modifier.fillMaxWidth(pos).fillMaxHeight().then(fill))
+    val upgraded = LocalUpgraded.current
+    val pos = if (upgraded) remember { mutableFloatStateOf(target) } else null
+    if (pos != null) LaunchedEffect(target) {
+        val start = pos.floatValue
+        if (start != target) animateSample(380) { pos.floatValue = start + (target - start) * it }
+    }
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label(value, Modifier.weight(1f), tint, 20, true)
+        Label(label, color = p.muted, size = 11, bold = true, spacing = .5f)
+    }
+    Spacer(Modifier.fillMaxWidth().height(6.dp).drawWithCache {
+        val fill = if (upgraded) Brush.horizontalGradient(listOf(lerp(tint, p.accent, .32f), tint))
+            else SolidColor(tint)
+        val radius = CornerRadius(size.height / 2)
+        onDrawBehind {
+            drawRoundRect(p.rule, cornerRadius = radius)
+            val width = size.width * (pos?.floatValue ?: target)
+            if (width > 0) drawRoundRect(fill, size = Size(width, size.height), cornerRadius = radius)
+        }
+    })
+    Spacer(Modifier.height(10.dp))
+}
+
+// Reuse geometry between frames. Only the draw pass observes progress.
+// Sample-driven motion is capped at one update per 33 ms of animation time.
+@Composable
+internal fun revealProgress(key: Any, duration: Int, initiallyVisible: Boolean = false): State<Float>? {
+    if (!LocalUpgraded.current) return null
+    val first = remember { key }
+    val progress = remember(key) { mutableFloatStateOf(if (initiallyVisible && key == first) 1f else 0f) }
+    LaunchedEffect(progress) {
+        if (progress.floatValue == 1f) return@LaunchedEffect
+        animateSample(duration) { progress.floatValue = it }
+    }
+    return progress
+}
+
+private suspend fun animateSample(duration: Int, update: (Float) -> Unit) {
+    var last = 0f
+    animate(0f, 1f, animationSpec = tween(duration, easing = LinearEasing)) { t, _ ->
+        if (t == 1f || (t - last) * duration >= 33) {
+            update(FastOutSlowInEasing.transform(t))
+            last = t
         }
     }
 }
@@ -185,13 +202,13 @@ internal fun chartMax(rows: List<Reading>, series: List<Series>) =
 
 @Composable
 fun Timeline(rows: List<Reading>, color: Color, fixed: Float, value: (Reading) -> Float?) =
-    Chart(rows, listOf(Series(color, value)), fixed)
+    Chart(rows, remember(color, value) { listOf(Series(color, value)) }, fixed)
 
 @Composable
 internal fun NetworkChart(rows: List<Reading>) {
     val p = LocalColors.current
     val lines = remember(p) {
-        listOf(Series(p.hot) { it.rx?.toFloat() }, Series(p.accent) { it.tx?.toFloat() })
+        listOf(Series(p.accent) { it.rx?.toFloat() }, Series(p.hot) { it.tx?.toFloat() })
     }
     Chart(rows, lines, chartMax(rows, lines))
 }
@@ -200,8 +217,10 @@ internal fun NetworkChart(rows: List<Reading>) {
 private fun Chart(rows: List<Reading>, lines: List<Series>, maximum: Float) {
     val p = LocalColors.current
     val upgraded = LocalUpgraded.current
-    Spacer(Modifier.fillMaxWidth().height(90.dp).background(p.panel).drawWithCache {
-        val end = rows.lastOrNull()?.at ?: 0L
+    val endAt = rows.lastOrNull()?.at ?: 0L
+    val progress = revealProgress(endAt, 360, initiallyVisible = true)
+    val step = (endAt - (rows.getOrNull(rows.lastIndex - 1)?.at ?: endAt)).coerceIn(0L, 60000L) / 60000f
+    Spacer(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(10.dp)).background(p.plot).drawWithCache {
         val inset = 3.dp.toPx()
         val paths = lines.map { line ->
             val path = Path()
@@ -214,7 +233,7 @@ private fun Chart(rows: List<Reading>, lines: List<Series>, maximum: Float) {
             for (row in rows) {
                 val v = line.value(row)
                 if (v == null) { endSegment(); continue }
-                val x = (size.width - inset) * (1 - (end - row.at) / 60000f)
+                val x = (size.width - inset) * (1 - (endAt - row.at) / 60000f)
                 val y = inset + (size.height - 2 * inset) * (1 - (v / maximum).coerceIn(0f, 1f))
                 val prev = previous
                 if (prev == null) {
@@ -233,19 +252,27 @@ private fun Chart(rows: List<Reading>, lines: List<Series>, maximum: Float) {
             Triple(path, area, dot)
         }
         val dash = if (lines.size > 1) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())) else null
+        val strokes = lines.indices.map { Stroke(1.7.dp.toPx(), pathEffect = if (it == 1) dash else null) }
+        val glow = if (upgraded) Stroke(5.dp.toPx()) else null
+        val fills = if (upgraded) lines.map {
+            Brush.verticalGradient(listOf(it.color.copy(alpha = .22f), Color.Transparent))
+        } else null
         onDrawBehind {
             for (i in 1..3) {
                 val y = size.height * i / 4
                 drawLine(p.rule, Offset(0f, y), Offset(size.width, y))
             }
-            paths.forEachIndexed { i, (path, area, dot) ->
-                val color = lines[i].color
-                if (area != null) {
-                    drawPath(area, Brush.verticalGradient(listOf(color.copy(alpha = .28f), Color.Transparent)))
-                    drawPath(path, color.copy(alpha = .13f), style = Stroke(5.dp.toPx()))
+            val dx = (size.width - inset) * step * (1 - (progress?.value ?: 1f))
+            translate(left = dx) {
+                paths.forEachIndexed { i, (path, area, dot) ->
+                    val color = lines[i].color
+                    if (area != null && fills != null && glow != null) {
+                        drawPath(area, fills[i])
+                        drawPath(path, color.copy(alpha = .13f), style = glow)
+                    }
+                    drawPath(path, color, style = strokes[i])
+                    dot?.let { drawCircle(color, inset, it) }
                 }
-                drawPath(path, color, style = Stroke(1.7.dp.toPx(), pathEffect = if (i == 1) dash else null))
-                dot?.let { drawCircle(color, 3.dp.toPx(), it) }
             }
         }
     })
@@ -253,25 +280,47 @@ private fun Chart(rows: List<Reading>, lines: List<Series>, maximum: Float) {
 
 @Composable
 fun Breakdown(top: List<Tile>, format: (Long) -> String) {
-    val p = LocalColors.current
     if (top.isEmpty()) return
+    val p = LocalColors.current
     val sum = top.sumOf { it.size }.toFloat()
-    val colors = top.indices.map { lerp(p.accent, p.hot, it.toFloat() / (top.size - 1).coerceAtLeast(1)) }
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (sum <= 0) return
+    val sweep = revealProgress(top, 480)
+    val values = remember(top, format, androidx.compose.ui.platform.LocalConfiguration.current) {
+        top.map { format(it.size) }
+    }
+    @Composable fun Ring() {
         Canvas(Modifier.size(108.dp).padding(8.dp)) {
             var start = -90f
+            val stroke = Stroke(13.dp.toPx())
+            val angle = 360f * (sweep?.value ?: 1f)
             top.forEachIndexed { i, tile ->
-                val span = tile.size / sum * 360f
-                drawArc(colors[i], start, (span - 1f).coerceAtLeast(.1f), false, style = Stroke(13.dp.toPx()))
+                val span = tile.size / sum * angle
+                drawArc(p.series[i], start, (span - 1f).coerceAtLeast(.1f), false, style = stroke)
                 start += span
             }
         }
-        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+    }
+    @Composable fun Legend(modifier: Modifier) {
+        Column(modifier) {
             top.forEachIndexed { i, tile ->
-                Row(Modifier.padding(vertical = 2.dp)) {
-                    Label(tile.label, Modifier.weight(1f), colors[i], 12, true)
-                    Label(format(tile.size), size = 12)
+                Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.size(8.dp).background(p.series[i], CircleShape))
+                    Label(tile.label, Modifier.weight(1f).padding(horizontal = 6.dp), size = 12, bold = true)
+                    Label(values[i], size = 12)
                 }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        if (maxWidth < 310.dp * LocalDensity.current.fontScale) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Ring()
+                Legend(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Ring()
+                Legend(Modifier.weight(1f).padding(start = 12.dp))
             }
         }
     }

@@ -31,10 +31,11 @@ class DashboardTest {
     @Test fun tabsFillTheRowEvenly() {
         val names = listOf("RESOURCES", "APPS", "PROCESSES", "FILES", "THEMES")
         val tabs = names.map { ui.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
-        val width = ui.onRoot().fetchSemanticsNode().boundsInRoot.width / names.size
+        val width = (tabs.last().right - tabs.first().left) / names.size
+        Assert.assertEquals(tabs.first().left, ui.onRoot().fetchSemanticsNode().boundsInRoot.width - tabs.last().right, 1f)
         tabs.forEachIndexed { i, tab ->
             Assert.assertEquals(width, tab.width, 1f)
-            Assert.assertEquals(i * width, tab.left, 1f)
+            Assert.assertEquals(tabs.first().left + i * width, tab.left, 1f)
         }
     }
 
@@ -58,6 +59,7 @@ class DashboardTest {
     fun narrowStripKeepsBothEndsReachable() {
         tab("THEMES")
         ui.onNodeWithText("RENDERING").assertIsDisplayed()
+        capture("large")
         tab("RESOURCES")
         ui.onNodeWithText("MEMORY").assertIsDisplayed()
     }
@@ -84,12 +86,14 @@ class DashboardTest {
         ui.onNodeWithText("MEMORY").assertIsDisplayed()
         tab("APPS")
         ui.onNodeWithText("Open usage access").assertIsDisplayed()
+        capture("apps")
         tab("PROCESSES")
         ui.onNodeWithText("Connect Shizuku").performClick()
         ui.onNodeWithText("Start Shizuku first").assertIsDisplayed()
         capture("connection")
         tab("FILES")
         ui.onNodeWithText("Manage storage").assertIsDisplayed()
+        capture("files")
         ui.onNodeWithText("Choose folder").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("HUD").assertDoesNotExist()
         tab("THEMES")
@@ -156,6 +160,11 @@ class DashboardTest {
         ui.onNodeWithText("Example").assertIsDisplayed()
         ui.onNodeWithText("Pause").performClick()
         ui.onNodeWithText("Resume").assertIsDisplayed()
+        ui.onNodeWithText("RAM").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("absent")
+        ui.onNodeWithText("Clear search").performClick()
+        ui.onNodeWithText("Resume").assertIsDisplayed()
+        capture("processes")
         Assert.assertFalse(app.processes.value)
         ui.onNodeWithText("Example").performClick()
         ui.onNodeWithText("321").assertExists()
@@ -169,6 +178,7 @@ class DashboardTest {
         capture("resources")
         tab("THEMES")
         ui.onNodeWithText("Upgraded").performClick()
+        tab("LIGHT")
         ui.onNodeWithText("PASTEL PINK").performScrollTo().performClick()
         val app = ui.activity.application as Zentop
         ui.waitForIdle()
@@ -189,7 +199,7 @@ class DashboardTest {
         tab("THEMES")
         ui.onNodeWithText("EVA-02").performScrollTo().assertIsDisplayed()
         tab("RESOURCES")
-        ui.onNodeWithText("Memory is sampled", substring = true).performScrollTo()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Memory is sampled", substring = true))
         ui.onNodeWithText("5 s").assertIsDisplayed().performClick()
         ui.waitForIdle()
         Assert.assertEquals(5, (ui.activity.application as Zentop).seconds.value)

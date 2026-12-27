@@ -15,7 +15,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -65,21 +64,23 @@ private suspend fun scan(resolver: ContentResolver, root: Uri): Scan {
 @Composable
 internal fun StorageSummary(disk: Storage?) {
     val p = LocalColors.current
-    Section("INTERNAL STORAGE", bytes(disk?.total))
-    if (disk == null) {
-        Hint("Storage data unavailable")
-        return
-    }
-    val used = disk.used.toFloat() / disk.total
-    val available = disk.available.toFloat() / disk.total
-    Column(Modifier.fillMaxWidth().panelSurface(p.accent).padding(16.dp)) {
+    Island {
+        Section("INTERNAL STORAGE", bytes(disk?.total))
+        if (disk == null) {
+            Hint("Storage data unavailable")
+            return@Island
+        }
+        val used = disk.used.toFloat() / disk.total
+        val available = disk.available.toFloat() / disk.total
+        val sweep = revealProgress(Unit, 480)
         Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp),
             contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(156.dp).padding(9.dp)) {
                 val stroke = Stroke(14.dp.toPx())
+                val angle = 360 * (sweep?.value ?: 1f)
                 drawCircle(p.rule, style = stroke)
-                drawArc(p.accent, -90f, 360 * used, false, style = stroke)
-                drawArc(p.hot, -90f + 360 * used, 360 * available, false, style = stroke)
+                drawArc(p.accent, -90f, angle * used, false, style = stroke)
+                drawArc(p.hot, -90f + angle * used, angle * available, false, style = stroke)
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Label("%.0f%%".format(100 * used), size = 28, bold = true)
@@ -118,21 +119,29 @@ fun Files(app: Zentop) {
             }
         }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
         item {
             StorageSummary(disk)
             Choice("Manage storage") { app.open(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
-            Section("FOLDER MAP", result?.let { bytes(it.total) }.orEmpty())
-            Hint("Select a folder to compare file sizes, grouped by top-level directory. Up to 50,000 entries per scan.")
-            if (work == null) Choice("Choose folder", true) { picker.launch(null) }
-            else Choice("Cancel scan") { work?.cancel() }
-            if (error) Hint("Could not read this folder. Try another location.")
-            result?.let {
-                if (it.partial) Hint("Partial scan · entry limit or missing sizes")
-                if (it.items.isEmpty()) Hint("No visible files.")
-                Breakdown(it.chart, ::bytes)
+            Spacer(Modifier.height(6.dp))
+            Island {
+                Section("FOLDER MAP", result?.let { bytes(it.total) }.orEmpty())
+                Hint("Select a folder to compare file sizes, grouped by top-level directory. Up to 50,000 entries per scan.")
+                if (work == null) Choice("Choose folder", true) { picker.launch(null) }
+                else Choice("Cancel scan") { work?.cancel() }
+                if (error) Hint("Could not read this folder. Try another location.")
+                result?.let {
+                    if (it.partial) Hint("Partial scan · entry limit or missing sizes")
+                    if (it.items.isEmpty()) Hint("No visible files.")
+                    Breakdown(it.chart, ::bytes)
+                }
             }
+            Spacer(Modifier.height(8.dp))
         }
-        items(result?.items.orEmpty()) { PairRow(it.label, bytes(it.size)) }
+        val entries = result?.items.orEmpty()
+        items(entries.size) { i ->
+            val entry = entries[i]
+            Column(Modifier.tableRow(i, entries.size)) { PairRow(entry.label, bytes(entry.size)) }
+        }
     }
 }

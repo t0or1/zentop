@@ -102,12 +102,15 @@ data class Tile(val label: String, val size: Long)
 // Apps may be ordered by last use. Files are already ranked by size.
 fun slices(items: List<Tile>) = rankedSlices(items.sortedByDescending { it.size })
 
-internal fun rankedSlices(ranked: List<Tile>): List<Tile> {
+internal fun rankedSlices(ranked: List<Tile>) = rankedSlices(ranked, Tile::size) { it }
+
+private inline fun <T> rankedSlices(ranked: List<T>, sizeOf: (T) -> Long, tile: (T) -> Tile): List<Tile> {
     val top = ArrayList<Tile>(8)
     var rest = 0L
-    for (tile in ranked) {
-        if (tile.size <= 0) break
-        if (top.size < 7) top.add(tile) else rest += tile.size
+    for (item in ranked) {
+        val size = sizeOf(item)
+        if (size <= 0) break
+        if (top.size < 7) top.add(tile(item)) else rest += size
     }
     if (rest > 0) top.add(Tile("Others", rest))
     return top
@@ -124,3 +127,38 @@ fun bytes(n: Long?): String {
 fun percent(n: Float?) = n?.let { "%.1f%%".format(it) } ?: "—"
 fun degrees(n: Float?) = n?.let { "%.1f°C".format(it) } ?: "—"
 fun duration(ms: Long) = if (ms < 60000) "%ds".format(ms / 1000) else "%dh %02dm".format(ms / 3600000, ms / 60000 % 60)
+
+// Sort once per snapshot and mode. Filtering a stable ordering preserves ties.
+internal class UsageSnapshot(records: List<Usage>) {
+    private val usage = records.sortedWith { a, b -> b.duration.compareTo(a.duration) }
+    private val latest by lazy(LazyThreadSafetyMode.NONE) {
+        records.sortedWith { a, b -> b.last.compareTo(a.last) }
+    }
+
+    fun rows(query: String, recent: Boolean): List<Usage> {
+        val ordered = if (recent) latest else usage
+        return if (query.isEmpty()) ordered else ordered.filter {
+            it.label.contains(query, true) || it.pkg.contains(query, true)
+        }
+    }
+}
+
+internal fun usageChart(rows: List<Usage>, recent: Boolean): List<Tile> {
+    if (!recent) return rankedSlices(rows, Usage::duration) { Tile(it.label, it.duration) }
+    // In Recent mode equal durations keep recency order. Retain only the top seven.
+    val top = ArrayList<Usage>(8)
+    var total = 0L
+    for (row in rows) {
+        if (row.duration <= 0) continue
+        total += row.duration
+        if (top.size == 7 && row.duration <= top.last().duration) continue
+        var i = top.size
+        while (i > 0 && top[i - 1].duration < row.duration) i--
+        top.add(i, row)
+        if (top.size > 7) top.removeAt(7)
+    }
+    val chart = top.mapTo(ArrayList(8)) { Tile(it.label, it.duration) }
+    val rest = total - top.sumOf { it.duration }
+    if (rest > 0) chart.add(Tile("Others", rest))
+    return chart
+}
